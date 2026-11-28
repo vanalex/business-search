@@ -1,6 +1,7 @@
 val scala3Version = "3.10.1"
 val http4sVersion = "0.23.39"
 val circeVersion  = "0.14.17"
+val doobieVersion = "1.0.0-RC12"
 
 lazy val root = project
   .in(file("."))
@@ -10,11 +11,97 @@ lazy val root = project
 
     scalaVersion := scala3Version,
 
+    // Run the server in its own JVM so Ctrl-C stops it cleanly.
+    run / fork := true,
+
     libraryDependencies ++= Seq(
-      "org.http4s"    %% "http4s-ember-server" % http4sVersion,
-      "org.http4s"    %% "http4s-dsl"          % http4sVersion,
-      "org.http4s"    %% "http4s-circe"        % http4sVersion,
-      "io.circe"      %% "circe-generic"       % circeVersion,
-      "org.scalameta" %% "munit"               % "1.3.6" % Test
+      "org.http4s"     %% "http4s-ember-server" % http4sVersion,
+      "org.http4s"     %% "http4s-dsl"          % http4sVersion,
+      "org.http4s"     %% "http4s-circe"        % http4sVersion,
+      "io.circe"       %% "circe-generic"       % circeVersion,
+      "org.tpolecat"   %% "doobie-core"         % doobieVersion,
+      "org.tpolecat"   %% "doobie-hikari"       % doobieVersion,
+      "com.mysql"       % "mysql-connector-j"   % "9.7.0",
+      "ch.qos.logback"  % "logback-classic"     % "1.6.8" % Runtime,
+      "org.scalameta"  %% "munit"               % "1.3.6" % Test,
+      "org.typelevel"  %% "munit-cats-effect"   % "2.2.1" % Test
+    )
+  )
+
+// Integration tests: the real HTTP routes and repository against a throwaway MySQL
+// started with Testcontainers. Needs Docker. Run with `sbt it/test`
+// (`sbt test` still runs only the fast unit tests of the root project).
+lazy val it = project
+  .in(file("it"))
+  .dependsOn(root)
+  .settings(
+    name := "business-search-it",
+    scalaVersion := scala3Version,
+    publish / skip := true,
+    Test / fork := true,
+    // Lets the tests find docker/mysql/** so the container uses the same schema as docker-compose.
+    Test / javaOptions += s"-Dbusiness-search.root=${(ThisBuild / baseDirectory).value.getAbsolutePath}",
+    libraryDependencies ++= Seq(
+      "org.testcontainers" % "testcontainers-mysql" % "2.0.5" % Test,
+      "org.scalameta"     %% "munit"                % "1.3.6" % Test,
+      "org.typelevel"     %% "munit-cats-effect"    % "2.2.1" % Test,
+      "ch.qos.logback"     % "logback-classic"      % "1.6.8" % Test
+    )
+  )
+
+// ------------------------------------------------------------------ indexer --
+// Spark Structured Streaming job: Debezium change events in Redpanda -> OpenSearch.
+// Spark has no Scala 3 build and supports Java 17/21 (not 25), so this is a separate
+// Scala 2.13 project whose run/test JVM uses JDK 21. Run with `sbt indexer/run`.
+val sparkVersion = "4.3.0"
+
+// JDK for the Spark JVM: $SPARK_JAVA_HOME, else the JDK 21 that macOS knows about, else sbt's own JDK.
+lazy val sparkJavaHome: Option[File] =
+  sys.env.get("SPARK_JAVA_HOME").map(file).orElse {
+    scala.util.Try(scala.sys.process.Process(Seq("/usr/libexec/java_home", "-v", "21")).!!.trim)
+      .toOption
+      .filter(_.nonEmpty)
+      .map(file)
+  }
+
+// The module opens Spark's own launcher adds on Java 17+.
+lazy val sparkJavaOptions = Seq(
+  "-Xmx1g",
+  "-XX:+IgnoreUnrecognizedVMOptions",
+  "--add-opens=java.base/java.lang=ALL-UNNAMED",
+  "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED",
+  "--add-opens=java.base/java.lang.reflect=ALL-UNNAMED",
+  "--add-opens=java.base/java.io=ALL-UNNAMED",
+  "--add-opens=java.base/java.net=ALL-UNNAMED",
+  "--add-opens=java.base/java.nio=ALL-UNNAMED",
+  "--add-opens=java.base/java.util=ALL-UNNAMED",
+  "--add-opens=java.base/java.util.concurrent=ALL-UNNAMED",
+  "--add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED",
+  "--add-opens=java.base/jdk.internal.ref=ALL-UNNAMED",
+  "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED",
+  "--add-opens=java.base/sun.nio.cs=ALL-UNNAMED",
+  "--add-opens=java.base/sun.security.action=ALL-UNNAMED",
+  "--add-opens=java.base/sun.util.calendar=ALL-UNNAMED",
+  "-Djdk.reflect.useDirectMethodHandle=false",
+  "-Dio.netty.tryReflectionSetAccessible=true"
+)
+
+lazy val indexer = project
+  .in(file("indexer"))
+  .settings(
+    name := "business-indexer",
+    scalaVersion := "2.13.18",
+    scalacOptions ++= Seq("-deprecation", "-feature"),
+    publish / skip := true,
+    run / fork := true,
+    Test / fork := true,
+    run / javaHome := sparkJavaHome,
+    Test / javaHome := sparkJavaHome,
+    run / javaOptions ++= sparkJavaOptions,
+    Test / javaOptions ++= sparkJavaOptions,
+    libraryDependencies ++= Seq(
+      "org.apache.spark" %% "spark-sql"            % sparkVersion,
+      "org.apache.spark" %% "spark-sql-kafka-0-10" % sparkVersion,
+      "org.scalameta"    %% "munit"                % "1.3.6" % Test
     )
   )
