@@ -1,0 +1,187 @@
+# Local infrastructure for business-search.
+#
+#   MySQL (binlog) --Debezium--> Redpanda topics --(Spark, later)--> OpenSearch
+#
+# Topics written by Debezium (JSON, no embedded schema):
+#   yelp.yelp.business   yelp.yelp.review
+#
+# All credentials are local-dev defaults. Override them in a .env file.
+
+name: business-search
+
+services:
+  # ---------------------------------------------------------------- MySQL --
+  # Source of truth. Binlog is ROW + GTID so Debezium can stream changes.
+  mysql:
+    image: mysql:8.4.13
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: yelp
+    ports:
+      - "3306:3306"
+    volumes:
+      - ./docker/mysql/conf.d:/etc/mysql/conf.d:ro
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-root}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # ------------------------------------------------------------- Redpanda --
+  # Kafka-compatible broker. Containers use redpanda:9092, the host uses localhost:19092.
+  redpanda:
+    image: redpandadata/redpanda:v26.3.1
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=1G
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --pandaproxy-addr=internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr=internal://redpanda:8082,external://localhost:18082
+      - --rpc-addr=redpanda:33145
+      - --advertise-rpc-addr=redpanda:33145
+      - --default-log-level=info
+    ports:
+      - "19092:19092"   # Kafka API
+      - "18081:18081"   # Schema Registry
+      - "18082:18082"   # HTTP proxy
+      - "9644:9644"     # Admin API
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Web UI for topics, consumer groups and Kafka Connect.
+  redpanda-console:
+    image: redpandadata/console:v3.15.0
+    entrypoint: /bin/sh
+    command: -c 'echo "$$CONSOLE_CONFIG_FILE" > /tmp/config.yml && /app/console'
+    environment:
+      CONFIG_FILEPATH: /tmp/config.yml
+      CONSOLE_CONFIG_FILE: |
+        kafka:
+          brokers: ["redpanda:9092"]
+        schemaRegistry:
+          enabled: true
+          urls: ["http://redpanda:8081"]
+        redpanda:
+          adminApi:
+            enabled: true
+            urls: ["http://redpanda:9644"]
+        kafkaConnect:
+          enabled: true
+          clusters:
+            - name: debezium
+              url: http://connect:8083
+    ports:
+      - "8080:8080"
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  # ------------------------------------------------------------- Debezium --
+  # Kafka Connect worker with the Debezium connectors, storing its state in Redpanda.
+  connect:
+    image: quay.io/debezium/connect:3.7.1.Final
+    environment:
+      BOOTSTRAP_SERVERS: redpanda:9092
+      GROUP_ID: business-search-connect
+      CONFIG_STORAGE_TOPIC: _connect_configs
+      OFFSET_STORAGE_TOPIC: _connect_offsets
+      STATUS_STORAGE_TOPIC: _connect_status
+      # Single broker: internal topics must use replication factor 1.
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+    ports:
+      - "8083:8083"   # Kafka Connect REST API
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8083/connectors > /dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  # One-shot: registers (or updates) the MySQL connector, then exits.
+  connect-init:
+    image: quay.io/debezium/connect:3.7.1.Final
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        curl -fsS -X PUT -H 'Content-Type: application/json'
+        --data @/config/mysql-connector.json
+        http://connect:8083/connectors/mysql-yelp/config && echo ' -> connector registered'
+    volumes:
+      - ./docker/debezium/mysql-connector.json:/config/mysql-connector.json:ro
+    depends_on:
+      connect:
+        condition: service_healthy
+    restart: "no"
+
+  # ----------------------------------------------------------- OpenSearch --
+  # Single node, security plugin disabled (plain HTTP, no auth) for local dev only.
+  opensearch:
+    image: opensearchproject/opensearch:3.10.0
+    environment:
+      discovery.type: single-node
+      bootstrap.memory_lock: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    ports:
+      - "9200:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+
+  # One-shot: installs the index template (geo_point etc.) for businesses-* indexes.
+  opensearch-init:
+    image: opensearchproject/opensearch:3.10.0
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        curl -fsS -X PUT -H 'Content-Type: application/json'
+        --data @/config/business-template.json
+        http://opensearch:9200/_index_template/businesses && echo ' -> template installed'
+    volumes:
+      - ./docker/opensearch/business-template.json:/config/business-template.json:ro
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    restart: "no"
+
+  opensearch-dashboards:
+    image: opensearchproject/opensearch-dashboards:3.10.0
+    environment:
+      OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
+      DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"
+    ports:
+      - "5601:5601"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+
+volumes:
+  mysql-data:
+  redpanda-data:
+  opensearch-data:

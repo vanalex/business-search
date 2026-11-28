@@ -1,0 +1,9 @@
+# Settings required by Debezium's MySQL connector.
+[mysqld]
+server-id                  = 1
+log-bin                    = mysql-bin
+binlog_format              = ROW
+binlog_row_image           = FULL
+gtid_mode                  = ON
+enforce_gtid_consistency   = ON
+binlog_expire_logs_seconds = 604800
