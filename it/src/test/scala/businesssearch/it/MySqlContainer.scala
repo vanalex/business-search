@@ -6,15 +6,19 @@ import org.testcontainers.utility.{DockerImageName, MountableFile}
 
 import java.nio.file.{Files, Path, Paths}
 
-/** A throwaway MySQL with the same image, config and schema as docker-compose.yml. */
-object MySqlContainer:
-  val Image = "mysql:8.4.13"
-
-  private def repoFile(relative: String): Path =
+/** Files of the repository (under docker/), so containers use the same config as docker-compose. */
+object RepoFiles:
+  def apply(relative: String): Path =
     val root = Paths.get(sys.props.getOrElse("business-search.root", ".."))
     val file = root.resolve(relative).toAbsolutePath.normalize
     require(Files.isRegularFile(file), s"$file not found (is the business-search.root system property set?)")
     file
+
+/** A throwaway MySQL with the same image, config and schema as docker-compose.yml. */
+object MySqlContainer:
+  val Image = "mysql:8.4.13"
+
+  private def repoFile(relative: String): Path = RepoFiles(relative)
 
   val resource: Resource[IO, MySQLContainer] =
     Resource.make(

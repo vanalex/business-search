@@ -1,6 +1,6 @@
 package businesssearch.http
 
-import businesssearch.domain.{Business, UpsertOutcome}
+import businesssearch.domain.{Business, SearchHit, SearchQuery, SearchResult, UpsertOutcome}
 import io.circe.Json
 import io.circe.syntax.*
 
@@ -19,6 +19,21 @@ object JsonCodecs:
     "stars"        -> b.stars.asJson,
     "review_count" -> b.reviewCount.asJson,
     "updated_at"   -> b.updatedAt.toString.asJson
+  )
+
+  /** A business plus its search fields: `distance_m` (whole metres, only with a location) and `score`. */
+  def searchHit(h: SearchHit): Json =
+    business(h.business).mapObject { obj =>
+      val withDistance = h.distanceMeters.fold(obj)(d => obj.add("distance_m", math.round(d).asJson))
+      withDistance.add("score", h.score.asJson)
+    }
+
+  def searchResult(q: SearchQuery, r: SearchResult): Json = Json.obj(
+    "total"          -> r.total.asJson,
+    "total_is_exact" -> r.totalIsExact.asJson,
+    "page"           -> q.page.asJson,
+    "size"           -> q.size.asJson,
+    "results"        -> r.hits.map(searchHit).asJson
   )
 
   def fieldError(e: FieldError): Json =
