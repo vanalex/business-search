@@ -26,7 +26,9 @@ CREATE TABLE review (
   recommended   BOOLEAN        NOT NULL DEFAULT TRUE,
   created_at    DATETIME       NOT NULL,
   updated_at    TIMESTAMP(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  INDEX idx_review_business (business_id)
+  -- One review per user per business (users edit it instead of adding another).
+  -- Also serves lookups by business_id, as its leftmost column.
+  UNIQUE KEY uq_review_business_user (business_id, user_id)
 );
 
 -- A few made-up rows so the pipeline has something to stream on first start.

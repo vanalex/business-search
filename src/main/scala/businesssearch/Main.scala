@@ -1,8 +1,8 @@
 package businesssearch
 
 import businesssearch.config.AppConfig
-import businesssearch.db.{Database, DoobieBusinessRepository}
-import businesssearch.http.{BusinessRoutes, SearchRoutes}
+import businesssearch.db.{Database, DoobieBusinessRepository, DoobieReviewRepository}
+import businesssearch.http.{BusinessRoutes, ReviewRoutes, SearchRoutes}
 import businesssearch.search.OpenSearchRepository
 import cats.effect.{IO, IOApp, Resource}
 import cats.syntax.all.*
@@ -21,6 +21,7 @@ object Main extends IOApp.Simple:
       xa        <- Database.transactor(config.db)
       client    <- EmberClientBuilder.default[IO].withTimeout(config.openSearch.requestTimeout).build
       routes = BusinessRoutes(DoobieBusinessRepository(xa)).routes <+>
+        ReviewRoutes(DoobieReviewRepository(xa)).routes <+>
         SearchRoutes(OpenSearchRepository(client, searchUri, config.openSearch)).routes
       app = Logger.httpApp(logHeaders = false, logBody = false)(routes.orNotFound)
       server <- EmberServerBuilder.default[IO].withHost(ipv4"0.0.0.0").withPort(port).withHttpApp(app).build

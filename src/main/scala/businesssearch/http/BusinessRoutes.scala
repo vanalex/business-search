@@ -33,7 +33,7 @@ final class BusinessRoutes(repo: BusinessRepository):
     }
 
   private def put(req: Request[IO], id: String): IO[Response[IO]] =
-    withJsonBody(req) { json =>
+    JsonBody(req) { json =>
       BusinessValidation.validate(json, pathId = Some(id)) match
         case Validated.Invalid(errors) => Problem.validation("Invalid business", errors.toList)
         case Validated.Valid(input) =>
@@ -46,7 +46,7 @@ final class BusinessRoutes(repo: BusinessRepository):
     }
 
   private def batch(req: Request[IO]): IO[Response[IO]] =
-    withJsonBody(req) { json =>
+    JsonBody(req) { json =>
       json.asObject.flatMap(_("items")).flatMap(_.asArray) match
         case None =>
           Problem.validation("Invalid batch", List(FieldError("items", "is required and must be an array")))
@@ -81,13 +81,6 @@ final class BusinessRoutes(repo: BusinessRepository):
           "results"  -> results.asJson
         )
       )
-    }
-
-  /** Parses the body as JSON, answering 400 with a problem document when it is not. */
-  private def withJsonBody(req: Request[IO])(f: Json => IO[Response[IO]]): IO[Response[IO]] =
-    req.attemptAs[Json].value.flatMap {
-      case Left(failure) => Problem.malformedJson(failure.message)
-      case Right(json)   => f(json)
     }
 
 object BusinessRoutes:

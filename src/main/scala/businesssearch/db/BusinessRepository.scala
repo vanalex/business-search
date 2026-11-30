@@ -46,7 +46,7 @@ object DoobieBusinessRepository:
 
   // MySQL reports 1 affected row for an insert, 2 for an update and 0 when the
   // existing row already had the same values (with useAffectedRows=true).
-  private def toOutcome(affectedRows: Int): ConnectionIO[UpsertOutcome] = affectedRows match
+  private[db] def toOutcome(affectedRows: Int): ConnectionIO[UpsertOutcome] = affectedRows match
     case 1     => UpsertOutcome.Created.pure[ConnectionIO]
     case 2     => UpsertOutcome.Updated.pure[ConnectionIO]
     case 0     => UpsertOutcome.Unchanged.pure[ConnectionIO]

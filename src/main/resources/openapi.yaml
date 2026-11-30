@@ -1,0 +1,571 @@
+openapi: 3.1.0
+info:
+  title: business-search API
+  version: 0.1.0
+  description: |
+    Find local businesses by what they do and where they are.
+
+    MySQL is the source of truth; searches are served from OpenSearch, which is kept in sync
+    by a CDC pipeline (Debezium → Redpanda → Spark). Writes become searchable within seconds.
+
+    Errors use RFC 9457 `application/problem+json`.
+servers:
+  - url: http://localhost:8090
+    description: Local (`sbt run`)
+
+tags:
+  - name: search
+  - name: businesses
+  - name: reviews
+
+paths:
+  /v1/search:
+    get:
+      tags: [search]
+      operationId: search
+      summary: Search businesses
+      description: |
+        Full-text search over names, categories, addresses and review text, optionally
+        restricted to a radius around a point and filtered by category and open status.
+        Ranked by text relevance, boosted by star rating and (with a location) proximity.
+
+        Blank parameter values (`?open=`) count as absent. Unknown parameters are rejected.
+        `page × size` must be at most 1000.
+      parameters:
+        - name: q
+          in: query
+          description: Free-text query (max 200 characters).
+          schema: { type: string, maxLength: 200 }
+          example: pasta
+        - name: lat
+          in: query
+          description: Latitude of the search origin. Required together with `lon`.
+          schema: { type: number, format: double, minimum: -90, maximum: 90 }
+          example: 37.788
+        - name: lon
+          in: query
+          description: Longitude of the search origin. Required together with `lat`.
+          schema: { type: number, format: double, minimum: -180, maximum: 180 }
+          example: -122.4075
+        - name: radius
+          in: query
+          description: |
+            Search radius in `m` or `km` (e.g. `500m`, `2km`). Greater than 0, at most `50km`.
+            Requires `lat` and `lon`. Defaults to `5km` when a location is given.
+          schema: { type: string, pattern: '^\d+(\.\d+)?(m|km)$' }
+          example: 1km
+        - name: category
+          in: query
+          description: Category filter; repeat for several (at most 20, each max 100 characters).
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 20
+            items: { type: string, maxLength: 100 }
+          example: [Restaurants]
+        - name: open
+          in: query
+          description: Only businesses that are open (`true`) or closed (`false`).
+          schema: { type: boolean }
+        - name: page
+          in: query
+          description: 1-based page number.
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: size
+          in: query
+          description: Results per page.
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: Search results.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SearchResult' }
+        '400':
+          $ref: '#/components/responses/ValidationBadRequest'
+        '503':
+          description: The search backend is unavailable.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example:
+                type: https://business-search/errors/search-unavailable
+                title: Search unavailable
+                status: 503
+                detail: The search backend is unavailable. Try again later.
+        '504':
+          description: The search took too long.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example:
+                type: https://business-search/errors/search-timeout
+                title: Search timed out
+                status: 504
+                detail: The search took too long. Try a narrower search or try again.
+
+  /v1/businesses/{id}:
+    parameters:
+      - $ref: '#/components/parameters/BusinessId'
+    get:
+      tags: [businesses]
+      operationId: getBusiness
+      summary: Get one business
+      description: Reads the business straight from MySQL (the source of truth).
+      responses:
+        '200':
+          description: The business.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Business' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [businesses]
+      operationId: upsertBusiness
+      summary: Create or update one business
+      description: |
+        Idempotent upsert. `business_id` in the body is optional but, if given, must match the
+        path. `stars`, `review_count` and `updated_at` are read-only and rejected if sent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BusinessInput' }
+            example:
+              name: Golden Gate Pasta
+              address: 123 Market St
+              city: San Francisco
+              state: CA
+              postal_code: '94103'
+              location: { lat: 37.788, lon: -122.4075 }
+              categories: [Restaurants, Italian]
+              is_open: true
+      responses:
+        '200':
+          description: The business existed and was updated (or was already identical).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Business' }
+        '201':
+          description: The business was created.
+          headers:
+            Location:
+              description: URL of the new business.
+              schema: { type: string, example: /v1/businesses/abc123 }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Business' }
+        '400':
+          $ref: '#/components/responses/MalformedJson'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /v1/businesses/{id}/reviews:
+    parameters:
+      - $ref: '#/components/parameters/BusinessId'
+    get:
+      tags: [reviews]
+      operationId: listReviews
+      summary: List a business's reviews
+      description: Most recently updated first. Unknown parameters are rejected.
+      parameters:
+        - name: page
+          in: query
+          description: 1-based page number.
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: size
+          in: query
+          description: Reviews per page.
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: One page of reviews.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewPage' }
+        '400':
+          $ref: '#/components/responses/ValidationBadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/businesses/{id}/review:
+    parameters:
+      - $ref: '#/components/parameters/BusinessId'
+      - $ref: '#/components/parameters/UserId'
+    get:
+      tags: [reviews]
+      operationId: getOwnReview
+      summary: Get the caller's review of a business
+      responses:
+        '200':
+          description: The caller's review.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Review' }
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          description: The caller has not reviewed this business.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+    put:
+      tags: [reviews]
+      operationId: upsertOwnReview
+      summary: Create or replace the caller's review of a business
+      description: |
+        Each user has at most one review per business; writing again replaces it (same
+        `review_id` and `created_at`). The business's `stars` (average, one decimal) and
+        `review_count` are updated in the same transaction.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReviewInput' }
+            example:
+              stars: 4
+              text: Quiet room, great carbonara.
+      responses:
+        '200':
+          description: The review existed and was replaced (or was already identical).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Review' }
+        '201':
+          description: The review was created.
+          headers:
+            Location:
+              description: URL of the caller's review.
+              schema: { type: string, example: /v1/businesses/b-0001/review }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Review' }
+        '400':
+          $ref: '#/components/responses/MalformedJson'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    delete:
+      tags: [reviews]
+      operationId: deleteOwnReview
+      summary: Delete the caller's review of a business
+      description: The business's `stars` and `review_count` are updated in the same transaction.
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          description: The business does not exist, or the caller has not reviewed it.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /v1/businesses/batch:
+    post:
+      tags: [businesses]
+      operationId: upsertBusinesses
+      summary: Create or update many businesses
+      description: |
+        Upserts up to 500 businesses. Each item is validated independently: valid items are
+        written, invalid ones are reported as `rejected` with their errors. Each item must carry
+        `business_id`; an id that appears more than once is rejected after its first occurrence.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BatchRequest' }
+      responses:
+        '200':
+          description: Per-item outcome (even when some or all items were rejected).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchResponse' }
+        '400':
+          $ref: '#/components/responses/MalformedJson'
+        '413':
+          description: More than 500 items.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example:
+                type: https://business-search/errors/batch-too-large
+                title: Batch too large
+                status: 413
+                detail: A batch accepts at most 500 items, got 812. Use the bulk import job for larger loads.
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+components:
+  parameters:
+    BusinessId:
+      name: id
+      in: path
+      required: true
+      description: Business id (1–22 characters of letters, digits, `_` or `-`).
+      schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,22}$' }
+    UserId:
+      name: X-User-Id
+      in: header
+      required: true
+      description: |
+        Id of the user making the request (1–22 characters of letters, digits, `_` or `-`).
+        Temporary, until the API has real authentication.
+      schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,22}$' }
+      example: u-0001
+
+  schemas:
+    ReviewInput:
+      type: object
+      required: [stars]
+      additionalProperties: false
+      properties:
+        stars: { type: integer, minimum: 1, maximum: 5 }
+        text:
+          type: [string, 'null']
+          maxLength: 5000
+          description: Trimmed; blank is stored as no text. The limit counts characters.
+
+    Review:
+      type: object
+      required: [review_id, business_id, user_id, stars, text, created_at, updated_at]
+      properties:
+        review_id: { type: string, example: Zx3kq0sD9mA8vB1cE7fG2h }
+        business_id: { $ref: '#/components/schemas/BusinessId' }
+        user_id: { type: string, example: u-0001 }
+        stars: { type: integer, minimum: 1, maximum: 5 }
+        text: { type: [string, 'null'] }
+        created_at:
+          type: string
+          format: date-time
+          description: When the review was first written; kept when it is edited.
+        updated_at: { type: string, format: date-time }
+
+    ReviewPage:
+      type: object
+      required: [total, page, size, results]
+      properties:
+        total: { type: integer, format: int64 }
+        page: { type: integer }
+        size: { type: integer }
+        results:
+          type: array
+          items: { $ref: '#/components/schemas/Review' }
+
+    BusinessId:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,22}$'
+      example: abc123
+
+    Location:
+      type: object
+      required: [lat, lon]
+      additionalProperties: false
+      properties:
+        lat: { type: number, format: double, minimum: -90, maximum: 90 }
+        lon: { type: number, format: double, minimum: -180, maximum: 180 }
+
+    BusinessInput:
+      type: object
+      description: |
+        A business as written by clients. String fields are trimmed; blank optional strings are
+        treated as absent. Duplicate categories are removed.
+      required: [name, location]
+      additionalProperties: false
+      properties:
+        business_id:
+          allOf: [{ $ref: '#/components/schemas/BusinessId' }]
+          description: Required in batch items; optional on PUT (must match the path).
+        name: { type: string, maxLength: 255 }
+        address: { type: [string, 'null'], maxLength: 255 }
+        city: { type: [string, 'null'], maxLength: 100 }
+        state: { type: [string, 'null'], maxLength: 10 }
+        postal_code: { type: [string, 'null'], maxLength: 20 }
+        location: { $ref: '#/components/schemas/Location' }
+        categories:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            minLength: 1
+            maxLength: 100
+            pattern: '^[^,]*$'
+            description: Non-blank, no commas.
+        is_open: { type: boolean, default: true }
+
+    Business:
+      type: object
+      required: [business_id, name, location, categories, is_open, review_count, updated_at]
+      properties:
+        business_id: { $ref: '#/components/schemas/BusinessId' }
+        name: { type: string }
+        address: { type: [string, 'null'] }
+        city: { type: [string, 'null'] }
+        state: { type: [string, 'null'] }
+        postal_code: { type: [string, 'null'] }
+        location: { $ref: '#/components/schemas/Location' }
+        categories:
+          type: array
+          items: { type: string }
+        is_open: { type: boolean }
+        stars:
+          type: [number, 'null']
+          description: Average rating, derived from reviews. Read-only.
+          example: 4.5
+        review_count:
+          type: integer
+          description: Derived from reviews. Read-only.
+        updated_at:
+          type: string
+          format: date-time
+
+    SearchHit:
+      allOf:
+        - $ref: '#/components/schemas/Business'
+        - type: object
+          required: [score]
+          properties:
+            distance_m:
+              type: integer
+              description: Distance from the search origin in whole metres. Only present when `lat`/`lon` were given.
+            score:
+              type: number
+              format: double
+              description: Ranking score.
+
+    SearchResult:
+      type: object
+      required: [total, total_is_exact, page, size, results]
+      properties:
+        total:
+          type: integer
+          format: int64
+        total_is_exact:
+          type: boolean
+          description: false when the backend stopped counting (more than 10,000 matches); `total` is then a lower bound.
+        page: { type: integer }
+        size: { type: integer }
+        results:
+          type: array
+          items: { $ref: '#/components/schemas/SearchHit' }
+
+    BatchRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items: { $ref: '#/components/schemas/BusinessInput' }
+
+    BatchItemResult:
+      type: object
+      required: [business_id, status]
+      properties:
+        business_id:
+          type: [string, 'null']
+          description: The item's `business_id` as sent (null if missing or not a string).
+        status:
+          type: string
+          enum: [created, updated, unchanged, rejected]
+        errors:
+          type: array
+          description: Only present when `status` is `rejected`.
+          items: { $ref: '#/components/schemas/FieldError' }
+
+    BatchResponse:
+      type: object
+      required: [accepted, rejected, results]
+      properties:
+        accepted: { type: integer }
+        rejected: { type: integer }
+        results:
+          type: array
+          description: One entry per item, in request order.
+          items: { $ref: '#/components/schemas/BatchItemResult' }
+
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          description: Field or parameter name, e.g. `location.lat` or `categories[2]`.
+        message: { type: string }
+
+    Problem:
+      type: object
+      description: RFC 9457 problem details.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://business-search/errors/validation
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        errors:
+          type: array
+          items: { $ref: '#/components/schemas/FieldError' }
+
+  responses:
+    Unauthenticated:
+      description: The X-User-Id header is missing or not a valid id.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            type: https://business-search/errors/unauthenticated
+            title: Missing user id
+            status: 401
+            detail: Send the id of the reviewing user in the X-User-Id header.
+    NotFound:
+      description: No business with this id.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            type: https://business-search/errors/not-found
+            title: Business not found
+            status: 404
+            detail: No business exists with this id.
+    MalformedJson:
+      description: The request body is not valid JSON.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            type: https://business-search/errors/malformed-json
+            title: Request body is not valid JSON
+            status: 400
+            detail: Malformed message body
+    ValidationBadRequest:
+      description: One or more query parameters are invalid.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            type: https://business-search/errors/validation
+            title: Invalid search parameters
+            status: 400
+            errors:
+              - { field: radius, message: 'must be a distance in m or km, like 500m or 2km' }
+    ValidationFailed:
+      description: The body is valid JSON but fails validation.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            type: https://business-search/errors/validation
+            title: Invalid business
+            status: 422
+            errors:
+              - { field: name, message: is required }
+              - { field: location.lat, message: 'must be between -90 and 90' }

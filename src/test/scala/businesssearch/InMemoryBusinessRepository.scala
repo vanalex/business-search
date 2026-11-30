@@ -8,7 +8,7 @@ import cats.syntax.all.*
 import java.time.Instant
 
 /** Test double that mimics MySQL's created / updated / unchanged semantics. */
-final class InMemoryBusinessRepository(store: Ref[IO, Map[String, Business]]) extends BusinessRepository:
+final class InMemoryBusinessRepository(val store: Ref[IO, Map[String, Business]]) extends BusinessRepository:
   def upsert(input: BusinessInput): IO[(UpsertOutcome, Business)] =
     store.modify { rows =>
       val existing = rows.get(input.businessId)

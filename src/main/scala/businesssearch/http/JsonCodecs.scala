@@ -1,6 +1,6 @@
 package businesssearch.http
 
-import businesssearch.domain.{Business, SearchHit, SearchQuery, SearchResult, UpsertOutcome}
+import businesssearch.domain.{Business, Review, ReviewPage, SearchHit, SearchQuery, SearchResult, UpsertOutcome}
 import io.circe.Json
 import io.circe.syntax.*
 
@@ -34,6 +34,23 @@ object JsonCodecs:
     "page"           -> q.page.asJson,
     "size"           -> q.size.asJson,
     "results"        -> r.hits.map(searchHit).asJson
+  )
+
+  def review(r: Review): Json = Json.obj(
+    "review_id"   -> r.reviewId.asJson,
+    "business_id" -> r.businessId.asJson,
+    "user_id"     -> r.userId.asJson,
+    "stars"       -> r.stars.asJson,
+    "text"        -> r.text.asJson,
+    "created_at"  -> r.createdAt.toString.asJson,
+    "updated_at"  -> r.updatedAt.toString.asJson
+  )
+
+  def reviewPage(page: Int, size: Int, p: ReviewPage): Json = Json.obj(
+    "total"   -> p.total.asJson,
+    "page"    -> page.asJson,
+    "size"    -> size.asJson,
+    "results" -> p.reviews.map(review).asJson
   )
 
   def fieldError(e: FieldError): Json =
