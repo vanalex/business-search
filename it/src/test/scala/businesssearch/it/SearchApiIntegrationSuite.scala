@@ -71,7 +71,14 @@ class SearchApiIntegrationSuite extends CatsEffectSuite:
     doc("it-tacos-good", "Twin Tacos North", Lat + 0.002, Lon + 0.002, List("Restaurants", "Mexican"), Some(4.5)),
     doc("it-tacos-bad", "Twin Tacos South", Lat + 0.002, Lon + 0.002, List("Restaurants", "Mexican"), Some(1.5)),
     doc("it-hidden", "Hidden Spot", Lat + 0.003, Lon, List("Restaurants"), Some(4.0), reviewText = Some("Quiet room, great carbonara.")),
-    doc("it-sushi-ny", "Pizza and Sushi NYC", 40.7128, -74.0060, List("Restaurants", "Pizza", "Sushi Bars"), Some(4.0))
+    doc("it-sushi-ny", "Pizza and Sushi NYC", 40.7128, -74.0060, List("Restaurants", "Pizza", "Sushi Bars"), Some(4.0)),
+    // Taveuni, Fiji, where the ±180° meridian crosses land: two businesses either side of it, one 10 km away.
+    doc("it-dateline-east", "Dateline East Cafe", -16.8, 179.995, List("Cafes"), Some(3.0)),
+    doc("it-dateline-west", "Dateline West Cafe", -16.8, -179.992, List("Cafes"), Some(5.0)),
+    doc("it-dateline-far", "Dateline Far Cafe", -16.8, 179.9, List("Cafes"), Some(5.0)),
+    // 0.01° from the North Pole on opposite meridians: 2.2 km apart, over the pole.
+    doc("it-pole-a", "Pole Station A", 89.99, 0.0, List("Research"), Some(4.0)),
+    doc("it-pole-b", "Pole Station B", 89.99, 180.0, List("Research"), Some(4.0))
   )
 
   private val env = ResourceSuiteLocalFixture(
@@ -180,7 +187,8 @@ class SearchApiIntegrationSuite extends CatsEffectSuite:
       val all = ids(p1) ++ ids(p2) ++ ids(p3)
       assertEquals(ids(p1).size, 3)
       assertEquals(all.distinct.size, all.size)
-      assertEquals(all.toSet, docs.map(_.hcursor.get[String]("business_id").toOption.get).toSet - "it-sushi-ny")
+      val farAway = Set("it-sushi-ny", "it-dateline-east", "it-dateline-west", "it-dateline-far", "it-pole-a", "it-pole-b")
+      assertEquals(all.toSet, docs.map(_.hcursor.get[String]("business_id").toOption.get).toSet -- farAway)
       assertEquals(p2.hcursor.get[Int]("page"), Right(2))
   }
 
@@ -202,5 +210,80 @@ class SearchApiIntegrationSuite extends CatsEffectSuite:
     search(uri"/v1/search?q=pizza", env().app(uri = uri"http://127.0.0.1:1")).map { (status, json) =>
       assertEquals(status, Status.ServiceUnavailable)
       assertEquals(json.hcursor.get[String]("type"), Right("https://business-search/errors/search-unavailable"))
+    }
+  }
+
+  // -------------------------------------------------------- sort=distance --
+
+  private def distances(json: Json): List[Long] =
+    json.hcursor.downField("results").as[List[Json]].toOption.get.flatMap(_.hcursor.get[Long]("distance_m").toOption)
+
+  test("sort=distance returns nearest first, still with scores, ties broken by id") {
+    search(near("sort=distance&radius=1km")).map { (status, json) =>
+      assertEquals(status, Status.Ok)
+      assertEquals(
+        ids(json),
+        List("it-coffee", "it-pizza-closed", "it-pizza-near", "it-tacos-bad", "it-tacos-good", "it-hidden")
+      )
+      val ds = distances(json)
+      assertEquals(ds, ds.sorted)
+      assert(json.hcursor.downField("results").as[List[Json]].toOption.get.forall(_.hcursor.get[Double]("score").exists(_ > 0)), json)
+    }
+  }
+
+  test("sort=distance keeps the text match and filters; relevance can order the same hits differently") {
+    for
+      (_, byDistance)  <- search(near("q=pizza&sort=distance"))
+      (_, byRelevance) <- search(near("q=pizza"))
+    yield
+      assertEquals(ids(byDistance), List("it-pizza-closed", "it-pizza-near", "it-pizza-far"))
+      assertEquals(ids(byRelevance).toSet, ids(byDistance).toSet)
+  }
+
+  test("sort=distance pages do not overlap") {
+    for
+      (_, p1) <- search(near("sort=distance&size=2&page=1"))
+      (_, p2) <- search(near("sort=distance&size=2&page=2"))
+    yield
+      assertEquals(ids(p1) ++ ids(p2), List("it-coffee", "it-pizza-closed", "it-pizza-near", "it-tacos-bad"))
+  }
+
+  test("sort=distance without a location is a 400") {
+    search(uri"/v1/search?q=pizza&sort=distance").map { (status, json) =>
+      assertEquals(status, Status.BadRequest)
+      assertEquals(json.hcursor.downField("errors").downN(0).get[String]("field"), Right("sort"))
+    }
+  }
+
+  // ----------------------------------------------------- edge geometry --
+
+  test("a radius search finds businesses on both sides of the antimeridian, from either side") {
+    for
+      (_, fromEast) <- search(uri"/v1/search?lat=-16.8&lon=179.999&radius=2km&sort=distance")
+      (_, fromWest) <- search(uri"/v1/search?lat=-16.8&lon=-179.999&radius=2km&sort=distance")
+    yield
+      // East is 0.004° away, west 0.009° across the line; the far one (10 km) is outside the radius.
+      assertEquals(ids(fromEast), List("it-dateline-east", "it-dateline-west"))
+      assertEquals(ids(fromWest), List("it-dateline-east", "it-dateline-west"))
+      val List(east, west) = distances(fromEast): @unchecked
+      assert(east >= 415 && east <= 435, s"east distance_m=$east")
+      assert(west >= 945 && west <= 970, s"west distance_m=$west (would be ~38,000 km if measured the long way round)")
+  }
+
+  test("relevance ranking measures distance across the antimeridian") {
+    // Same text match. West (5 stars) is 0.96 km away across the line, so it ranks first; measured
+    // the long way round it would not even be inside the radius. East (3 stars, 0.4 km) beats
+    // Far (5 stars, 10 km): the distance decay outweighs the better rating.
+    search(uri"/v1/search?q=dateline&lat=-16.8&lon=179.999&radius=20km").map { (_, json) =>
+      assertEquals(ids(json), List("it-dateline-west", "it-dateline-east", "it-dateline-far"))
+    }
+  }
+
+  test("a radius search near the North Pole reaches across it") {
+    search(uri"/v1/search?lat=89.99&lon=0&radius=3km&sort=distance").map { (_, json) =>
+      assertEquals(ids(json), List("it-pole-a", "it-pole-b"))
+      val List(a, b) = distances(json): @unchecked
+      assertEquals(a, 0L)
+      assert(b >= 2210 && b <= 2240, s"distance_m over the pole=$b")
     }
   }

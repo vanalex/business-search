@@ -15,6 +15,7 @@ user most likely wants: relevant to the query, well rated, and close by.
   - **Near me** (`lat`, `lon`, `radius` like `500m` or `2km`) — only businesses within the
     radius, each result with its distance.
   - **Filters** — one or more `category` values and `open=true|false`.
+  - **Order** — `sort=relevance` (default) or `sort=distance` for nearest first (needs a location).
   - **Paging** (`page`, `size`).
 - **Business details** — `GET /v1/businesses/{id}` returns one business (address, location,
   categories, rating, review count), straight from the source of truth, or a 404.

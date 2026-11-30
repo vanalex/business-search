@@ -95,3 +95,28 @@ class OpenSearchQuerySuite extends munit.FunSuite:
     assertEqualsDouble(Geo.distanceMeters(Location(10, 20), Location(11, 20)), 111195.1, 0.5)
     assertEqualsDouble(Geo.distanceMeters(Location(60, 20), Location(60, 21)), 55597.0, 50.0)
   }
+
+  test("sort=distance sorts by arc distance from the search point, keeps scores, and ties on id") {
+    val q    = SearchQuery(Some("pizza"), Some(GeoFilter(unionSquare, 1000)), Nil, None, page = 1, size = 10, sort = SearchSort.Distance)
+    val body = OpenSearchQuery.body(q, 1.second)
+    val geo  = at(body, "sort", "0", "_geo_distance")
+    assertEquals(at(geo, "location"), Json.obj("lat" -> Json.fromDoubleOrNull(37.788), "lon" -> Json.fromDoubleOrNull(-122.4075)))
+    assertEquals((at(geo, "order"), at(geo, "unit"), at(geo, "distance_type")), (Json.fromString("asc"), Json.fromString("m"), Json.fromString("arc")))
+    assertEquals(at(body, "sort", "1"), Json.obj("business_id" -> Json.fromString("asc")))
+    assertEquals(at(body, "track_scores"), Json.True)
+    // The query itself (filters, text, ranking functions) is unchanged.
+    assertEquals(at(body, "query"), at(OpenSearchQuery.body(q.copy(sort = SearchSort.Relevance), 1.second), "query"))
+  }
+
+  test("relevance sorts by score, then id, without tracking scores separately") {
+    val body = OpenSearchQuery.body(SearchQuery.default, 1.second)
+    assertEquals(at(body, "sort"), Json.arr(Json.fromString("_score"), Json.obj("business_id" -> Json.fromString("asc"))))
+    assertEquals(at(body, "track_scores"), Json.False)
+  }
+
+  test("haversine across the antimeridian and over the pole") {
+    // 0.02° of longitude across ±180° on the equator, not 359.98°.
+    assertEqualsDouble(Geo.distanceMeters(Location(0, 179.99), Location(0, -179.99)), 2223.9, 0.5)
+    // Two points 0.01° from the North Pole on opposite meridians are 0.02° of arc apart.
+    assertEqualsDouble(Geo.distanceMeters(Location(89.99, 0), Location(89.99, 180)), 2223.9, 0.5)
+  }

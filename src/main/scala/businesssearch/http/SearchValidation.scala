@@ -1,6 +1,6 @@
 package businesssearch.http
 
-import businesssearch.domain.{GeoFilter, Location, SearchQuery}
+import businesssearch.domain.{GeoFilter, Location, SearchQuery, SearchSort}
 import cats.data.ValidatedNel
 import cats.syntax.all.*
 
@@ -19,7 +19,7 @@ object SearchValidation:
   val MaxRadiusMeters     = 50000.0
   val MaxCategories       = 20
 
-  private val Known  = Set("q", "lat", "lon", "radius", "category", "open", "page", "size")
+  private val Known  = Set("q", "lat", "lon", "radius", "category", "open", "page", "size", "sort")
   private val Radius = """^(\d+(?:\.\d+)?)(m|km)$""".r
 
   def validate(params: Map[String, collection.Seq[String]]): Result[SearchQuery] =
@@ -36,9 +36,11 @@ object SearchValidation:
       geo(single("lat"), single("lon"), single("radius")),
       categories(present.getOrElse("category", Nil)),
       open(single("open")),
-      paging(single("page"), single("size"))
-    ).mapN { (_, text, geo, categories, open, paging) =>
-      SearchQuery(text, geo, categories, open, page = paging._1, size = paging._2)
+      paging(single("page"), single("size")),
+      sort(single("sort"))
+    ).tupled.andThen { (_, text, geo, categories, open, paging, sort) =>
+      if sort == SearchSort.Distance && geo.isEmpty then error("sort", "distance requires lat and lon").invalidNel
+      else SearchQuery(text, geo, categories, open, page = paging._1, size = paging._2, sort = sort).validNel
     }
 
   private def error(field: String, message: String) = FieldError(field, message)
@@ -98,6 +100,13 @@ object SearchValidation:
       case Some("true")  => true.some.validNel
       case Some("false") => false.some.validNel
       case Some(_)       => error("open", "must be true or false").invalidNel
+    }
+
+  private def sort(raw: Result[Option[String]]): Result[SearchSort] =
+    raw.andThen {
+      case None | Some("relevance") => SearchSort.Relevance.validNel
+      case Some("distance")         => SearchSort.Distance.validNel
+      case Some(_)                  => error("sort", "must be relevance or distance").invalidNel
     }
 
   private def paging(page: Result[Option[String]], size: Result[Option[String]]): Result[(Int, Int)] =

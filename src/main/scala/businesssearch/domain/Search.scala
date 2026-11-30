@@ -3,6 +3,12 @@ package businesssearch.domain
 /** Only businesses within `radiusMeters` of `origin`; also used for the distance decay. */
 final case class GeoFilter(origin: Location, radiusMeters: Double)
 
+/** Result order. `Relevance` combines text match, rating and (with a location) distance;
+  * `Distance` is nearest first and needs a location.
+  */
+enum SearchSort:
+  case Relevance, Distance
+
 /** A validated search request. `page` is 1-based. */
 final case class SearchQuery(
     text: Option[String],
@@ -10,7 +16,8 @@ final case class SearchQuery(
     categories: List[String],
     open: Option[Boolean],
     page: Int,
-    size: Int
+    size: Int,
+    sort: SearchSort = SearchSort.Relevance
 ):
   def from: Int = (page - 1) * size
 

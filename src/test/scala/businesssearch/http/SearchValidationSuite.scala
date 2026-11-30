@@ -90,3 +90,17 @@ class SearchValidationSuite extends munit.FunSuite:
     assertEquals(valid("page" -> "20", "size" -> "50").page, 20)
     assertEquals(errors("page" -> "21", "size" -> "50").map(_.field), List("page"))
   }
+
+  test("sort: relevance by default, distance only with a location") {
+    assertEquals(valid().sort, SearchSort.Relevance)
+    assertEquals(valid("sort" -> "relevance").sort, SearchSort.Relevance)
+    assertEquals(valid("lat" -> "1", "lon" -> "2", "sort" -> "distance").sort, SearchSort.Distance)
+    assertEquals(valid("sort" -> " ").sort, SearchSort.Relevance)
+    assertEquals(errors("sort" -> "distance").map(e => (e.field, e.message)), List("sort" -> "distance requires lat and lon"))
+    assertEquals(errors("sort" -> "rating").map(e => (e.field, e.message)), List("sort" -> "must be relevance or distance"))
+    assertEquals(errors("sort" -> "distance", "sort" -> "relevance").map(_.field), List("sort"))
+  }
+
+  test("sort=distance with other invalid parameters reports those, not a missing location") {
+    assertEquals(errors("lat" -> "1", "lon" -> "2", "sort" -> "distance", "size" -> "0").map(_.field), List("size"))
+  }

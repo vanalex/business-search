@@ -68,6 +68,13 @@ paths:
           in: query
           description: Only businesses that are open (`true`) or closed (`false`).
           schema: { type: boolean }
+        - name: sort
+          in: query
+          description: |
+            `relevance` combines text match, rating and (with a location) distance.
+            `distance` returns the nearest first, with the same matches and filters; it requires
+            `lat` and `lon`. Ties are broken by business id in both.
+          schema: { type: string, enum: [relevance, distance], default: relevance }
         - name: page
           in: query
           description: 1-based page number.

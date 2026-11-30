@@ -16,6 +16,9 @@ import scala.concurrent.duration.FiniteDuration
   *    radius / 2, about 0.06 at the radius.
   * Filters (radius, category, open) do not affect the score. Ties are broken by business id
   * so paging is stable.
+  *
+  * With [[SearchSort.Distance]] the same query runs, but hits are sorted by arc distance from
+  * the search point (nearest first); `track_scores` keeps `_score` filled in for the response.
   */
 object OpenSearchQuery:
   val TextFields: List[String] = List("name^3", "categories^2", "address", "review_text")
@@ -55,7 +58,8 @@ object OpenSearchQuery:
       "timeout"          -> s"${timeout.toMillis}ms".asJson,
       "track_total_hits" -> 10000.asJson,
       "_source"          -> SourceFields.asJson,
-      "sort"             -> Json.arr("_score".asJson, Json.obj("business_id" -> "asc".asJson)),
+      "sort"             -> sort(q),
+      "track_scores"     -> (q.sort == SearchSort.Distance).asJson,
       "query" -> Json.obj(
         "function_score" -> Json.obj(
           "query"      -> Json.obj("bool" -> Json.obj("must" -> textQuery, "filter" -> filters.asJson)),
@@ -104,6 +108,22 @@ object OpenSearchQuery:
       updatedAt   <- c.get[Instant]("updated_at")
     yield Business(id, name, address, city, state, postal, Location(lat, lon), categories.getOrElse(Nil),
       isOpen.getOrElse(true), stars, reviewCount.getOrElse(0), updatedAt)
+
+  private def sort(q: SearchQuery): Json =
+    val tieBreak = Json.obj("business_id" -> "asc".asJson)
+    (q.sort, q.geo) match
+      case (SearchSort.Distance, Some(g)) =>
+        val byDistance = Json.obj(
+          "_geo_distance" -> Json.obj(
+            "location"      -> latLon(g.origin),
+            "order"         -> "asc".asJson,
+            "unit"          -> "m".asJson,
+            "distance_type" -> "arc".asJson
+          )
+        )
+        Json.arr(byDistance, tieBreak)
+      // Validation rejects sort=distance without a location; fall back to relevance regardless.
+      case _ => Json.arr("_score".asJson, tieBreak)
 
   private def latLon(l: Location): Json = Json.obj("lat" -> l.lat.asJson, "lon" -> l.lon.asJson)
 
