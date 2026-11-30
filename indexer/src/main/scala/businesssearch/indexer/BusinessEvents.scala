@@ -4,7 +4,7 @@ import org.apache.spark.sql.{Column, DataFrame}
 import org.apache.spark.sql.functions._
 import org.apache.spark.sql.types._
 
-/** Turns Debezium change events for `yelp.business` into OpenSearch actions.
+/** Turns Debezium change events for `yelp.business` and `yelp.review` into OpenSearch actions.
   *
   * Event format (JSON converter without schemas, decimal.handling.mode=string):
   * {{{
@@ -43,37 +43,50 @@ object BusinessEvents {
     )
   )
 
-  val Index  = "index"
+  /** Index the business document (from the event), with its review text. */
+  val Index = "index"
+
+  /** Remove the business document. */
   val Delete = "delete"
 
-  /** Kafka rows (`value`, `offset`) -> one row per business: `business_id`, `action`, `document`.
+  /** Only the business's reviews changed: replace the document's review text, keep the rest. */
+  val Reviews = "reviews"
+
+  /** Kafka rows (`topic`, `value`, `offset`) -> one row per business: `business_id`, `action`, `document`.
     *
-    * Only the latest event of each business in the batch is kept, so a create followed by a
-    * delete in the same micro-batch ends as a delete. Debezium keys events by primary key, so all
-    * events of one business are in the same partition and the offset orders them.
-    * `document` is the OpenSearch JSON for `index` actions and null for `delete`.
+    * Business events: only the latest one of each business in the batch is kept, so a create
+    * followed by a delete in the same micro-batch ends as a delete. Debezium keys events by primary
+    * key, so all events of one business are in the same partition and the offset orders them.
+    *
+    * Review events (rows of `reviewTopic`; review rows also carry `business_id`, so the same schema
+    * reads it) become a `reviews` action for their business, unless the batch also has a business
+    * event for it: `index` writes the review text anyway, and after a `delete` there is nothing to update.
+    *
+    * `document` is the OpenSearch JSON for `index` actions and null otherwise.
     */
-  def latestActions(kafka: DataFrame): DataFrame = {
+  def latestActions(kafka: DataFrame, reviewTopic: String): DataFrame = {
+    val isReview = col("topic") === reviewTopic
     val events = kafka
       .where(col("value").isNotNull) // tombstones carry nothing new: the "d" event before them did the work
-      .select(col("offset"), from_json(col("value").cast(StringType), eventSchema).as("e"))
+      .select(col("topic"), col("offset"), from_json(col("value").cast(StringType), eventSchema).as("e"))
       .where(col("e.op").isin("c", "u", "r", "d"))
       .select(
         coalesce(col("e.after.business_id"), col("e.before.business_id")).as("business_id"),
-        col("offset"),
-        when(col("e.op") === "d", lit(Delete)).otherwise(lit(Index)).as("action"),
-        when(col("e.op") =!= "d", to_json(document(col("e.after")))).as("document")
+        // Business events outrank review events; among business events the latest offset wins.
+        struct((!isReview).as("is_business"), col("offset")).as("rank"),
+        when(isReview, lit(Reviews)).when(col("e.op") === "d", lit(Delete)).otherwise(lit(Index)).as("action"),
+        when(!isReview && col("e.op") =!= "d", to_json(document(col("e.after")))).as("document")
       )
       .where(col("business_id").isNotNull)
 
     events
       .groupBy(col("business_id"))
-      .agg(max_by(struct(col("action"), col("document")), col("offset")).as("latest"))
+      .agg(max_by(struct(col("action"), col("document")), col("rank")).as("latest"))
       .select(col("business_id"), col("latest.action").as("action"), col("latest.document").as("document"))
   }
 
-  /** The indexed document. Shape must match docker/opensearch/business-template.json (dynamic: strict).
-    * Null fields are left out of the JSON.
+  /** The indexed document, without `review_text` (the writer adds it). Shape must match
+    * docker/opensearch/business-template.json (dynamic: strict). Null fields are left out of the JSON.
     */
   private def document(row: Column): Column =
     struct(

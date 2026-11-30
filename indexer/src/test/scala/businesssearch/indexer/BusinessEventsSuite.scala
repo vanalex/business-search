@@ -27,12 +27,23 @@ class BusinessEventsSuite extends munit.FunSuite {
   private def event(op: String, before: String, after: String): String =
     s"""{"before":$before,"after":$after,"op":"$op","ts_ms":1}"""
 
-  /** Runs latestActions over (offset, value) rows and returns business_id -> (action, document). */
-  private def actions(messages: (Long, String)*): Map[String, (String, Option[JsonNode])] = {
+  private val BusinessTopic = "yelp.yelp.business"
+  private val ReviewTopic   = "yelp.yelp.review"
+
+  private def review(id: String, businessId: String, text: String): String =
+    s"""{"review_id":"$id","business_id":"$businessId","user_id":"u-1","stars":4,"text":"$text",
+       |"recommended":1,"created_at":1764000000000,"updated_at":"2026-11-30T10:00:00.000Z"}""".stripMargin
+
+  /** Runs latestActions over (offset, value) rows of the business topic. */
+  private def actions(messages: (Long, String)*): Map[String, (String, Option[JsonNode])] =
+    actionsFrom(messages.map { case (offset, value) => (BusinessTopic, offset, value) }: _*)
+
+  /** Runs latestActions over (topic, offset, value) rows and returns business_id -> (action, document). */
+  private def actionsFrom(messages: (String, Long, String)*): Map[String, (String, Option[JsonNode])] = {
     import spark.implicits._
-    val kafka = messages.toSeq.toDF("offset", "value")
+    val kafka = messages.toSeq.toDF("topic", "offset", "value")
     BusinessEvents
-      .latestActions(kafka)
+      .latestActions(kafka, ReviewTopic)
       .collect()
       .map { r =>
         r.getString(0) -> (r.getString(1), Option(r.getString(2)).map(json.readTree))
@@ -87,5 +98,37 @@ class BusinessEventsSuite extends munit.FunSuite {
     assertEquals(d.path("is_open").asBoolean(), false)
     assert(!d.has("stars"))
     assert(!d.has("categories"))
+  }
+
+  // -------------------------------------------------------------- reviews --
+
+  test("a review event becomes a reviews action for its business, with no document") {
+    val result = actionsFrom(
+      (ReviewTopic, 0L, event("c", "null", review("r-1", "b-1", "Great carbonara"))),
+      (ReviewTopic, 1L, event("u", review("r-2", "b-2", "Old"), review("r-2", "b-2", "New"))),
+      (ReviewTopic, 2L, event("d", review("r-3", "b-3", "Gone"), "null"))
+    )
+    assertEquals(result, Map("b-1" -> ("reviews", None), "b-2" -> ("reviews", None), "b-3" -> ("reviews", None)))
+  }
+
+  test("a business event in the same batch wins over review events, whatever their offsets") {
+    val result = actionsFrom(
+      (BusinessTopic, 5L, event("u", "null", row("b-1", "Indexed"))),
+      (ReviewTopic, 900L, event("c", "null", review("r-1", "b-1", "Later offset, other topic"))),
+      (BusinessTopic, 6L, event("d", row("b-2", "Deleted"), "null")),
+      (ReviewTopic, 901L, event("c", "null", review("r-2", "b-2", "Review of a deleted business")))
+    )
+    assertEquals(result("b-1")._1, "index")
+    assertEquals(result("b-1")._2.map(_.path("name").asText()), Some("Indexed"))
+    assertEquals(result("b-2"), ("delete", None))
+  }
+
+  test("review event offsets are not compared with business offsets") {
+    // A low review offset must not hide a business event with a higher offset, or vice versa.
+    val result = actionsFrom(
+      (ReviewTopic, 0L, event("c", "null", review("r-1", "b-1", "x"))),
+      (BusinessTopic, 100L, event("c", "null", row("b-1", "Business")))
+    )
+    assertEquals(result("b-1")._1, "index")
   }
 }

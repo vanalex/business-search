@@ -1,6 +1,7 @@
 package businesssearch.indexer
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.spark.sql.Row
 
 import java.io.IOException
@@ -13,34 +14,24 @@ import scala.jdk.CollectionConverters._
   *
   * The document id is the business id, so replaying events (after a restart from a checkpoint)
   * overwrites the same documents: the sink is idempotent. Any item that fails, other than deleting
-  * a document that is already gone, fails the micro-batch, and Spark retries it from the checkpoint.
+  * or updating a document that is not there, fails the micro-batch, and Spark retries it from the checkpoint.
+  *
+  * `review_text` is read from MySQL (see [[ReviewTexts]]) for every business that is indexed or whose
+  * reviews changed, one query per bulk request.
   *
   * Serializable and holds only settings; the HTTP client is created on the executor.
   */
-final class OpenSearchBulkWriter(baseUrl: String, index: String, bulkSize: Int) extends Serializable {
+final class OpenSearchBulkWriter(baseUrl: String, index: String, bulkSize: Int, reviewTexts: ReviewTexts) extends Serializable {
   import OpenSearchBulkWriter._
 
-  /** Writes one partition and returns (indexed, deleted). */
-  def write(rows: Iterator[Row]): (Long, Long) = {
+  /** Writes one partition and returns how many businesses were indexed, deleted and had their reviews refreshed. */
+  def write(rows: Iterator[Row]): Counts = {
     val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
-    rows.grouped(bulkSize).foldLeft((0L, 0L)) { case ((indexed, deleted), chunk) =>
-      val body = new StringBuilder
-      chunk.foreach { row =>
-        val id     = row.getAs[String]("business_id")
-        val action = row.getAs[String]("action")
-        body.append(actionLine(action, id)).append('\n')
-        if (action == BusinessEvents.Index) body.append(row.getAs[String]("document")).append('\n')
-      }
-      send(client, body.toString)
-      val deletes = chunk.count(_.getAs[String]("action") == BusinessEvents.Delete).toLong
-      (indexed + chunk.size - deletes, deleted + deletes)
+    rows.map(Action.fromRow).grouped(bulkSize).foldLeft(Counts.Zero) { (counts, chunk) =>
+      val texts = reviewTexts.load(chunk.filter(_.action != BusinessEvents.Delete).map(_.businessId))
+      send(client, ndjson(index, chunk, texts))
+      counts + Counts.of(chunk)
     }
-  }
-
-  private def actionLine(action: String, id: String): String = {
-    val meta = Json.createObjectNode()
-    meta.putObject(action).put("_index", index).put("_id", id)
-    Json.writeValueAsString(meta)
   }
 
   private def send(client: HttpClient, ndjson: String): Unit = {
@@ -83,8 +74,10 @@ final class OpenSearchBulkWriter(baseUrl: String, index: String, bulkSize: Int) 
         val action = item.fieldNames().next()
         val result = item.path(action)
         val status           = result.path("status").asInt()
-        val alreadyDeleted   = action == BusinessEvents.Delete && status == 404
-        if (status / 100 == 2 || alreadyDeleted) None
+        // A delete of a document that is gone, or a review update of a business that is not indexed
+        // (yet, or any more): either way the index is already right, or the business event will make it so.
+        val missingIsFine    = (action == "delete" || action == "update") && status == 404
+        if (status / 100 == 2 || missingIsFine) None
         else Some(s"$action ${result.path("_id").asText()}: $status ${result.path("error")}")
       }
       if (failures.nonEmpty)
@@ -96,4 +89,66 @@ final class OpenSearchBulkWriter(baseUrl: String, index: String, bulkSize: Int) 
 object OpenSearchBulkWriter {
   private val MaxAttempts = 4
   private val Json        = new ObjectMapper()
+
+  /** One row of `latestActions`. `document` is set for `index` actions only. */
+  final case class Action(businessId: String, action: String, document: Option[String])
+
+  object Action {
+    def fromRow(row: Row): Action =
+      Action(row.getAs[String]("business_id"), row.getAs[String]("action"), Option(row.getAs[String]("document")))
+  }
+
+  final case class Counts(indexed: Long, deleted: Long, refreshed: Long) {
+    def +(o: Counts): Counts = Counts(indexed + o.indexed, deleted + o.deleted, refreshed + o.refreshed)
+  }
+
+  object Counts {
+    val Zero: Counts = Counts(0, 0, 0)
+
+    def of(actions: Seq[Action]): Counts = Counts(
+      actions.count(_.action == BusinessEvents.Index).toLong,
+      actions.count(_.action == BusinessEvents.Delete).toLong,
+      actions.count(_.action == BusinessEvents.Reviews).toLong
+    )
+  }
+
+  /** The `_bulk` body for these actions:
+    *  - `index`: the event's document plus `review_text` (left out when the business has no review text),
+    *  - `delete`: the document id,
+    *  - `reviews`: a partial `update` that sets `review_text` (an empty array once no review has text),
+    *    leaving the other fields as the last business event wrote them.
+    */
+  def ndjson(index: String, actions: Seq[Action], texts: Map[String, Seq[String]]): String = {
+    val body = new StringBuilder
+    def line(node: ObjectNode): Unit = body.append(Json.writeValueAsString(node)).append('\n')
+    def meta(op: String, id: String): ObjectNode = {
+      val node = Json.createObjectNode()
+      node.putObject(op).put("_index", index).put("_id", id)
+      node
+    }
+    def textArray(node: ObjectNode, id: String): Unit = {
+      val array = node.putArray("review_text")
+      texts.getOrElse(id, Nil).foreach(array.add)
+    }
+
+    actions.foreach { a =>
+      a.action match {
+        case BusinessEvents.Index =>
+          line(meta("index", a.businessId))
+          val doc = Json.readTree(a.document.getOrElse(sys.error(s"index action for ${a.businessId} has no document"))).asInstanceOf[ObjectNode]
+          if (texts.get(a.businessId).exists(_.nonEmpty)) textArray(doc, a.businessId)
+          line(doc)
+        case BusinessEvents.Delete =>
+          line(meta("delete", a.businessId))
+        case BusinessEvents.Reviews =>
+          line(meta("update", a.businessId))
+          val update = Json.createObjectNode()
+          textArray(update.putObject("doc"), a.businessId)
+          line(update)
+        case other =>
+          sys.error(s"unknown action '$other' for ${a.businessId}")
+      }
+    }
+    body.toString
+  }
 }

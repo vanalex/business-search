@@ -100,9 +100,14 @@ lazy val indexer = project
     Test / javaHome := sparkJavaHome,
     run / javaOptions ++= sparkJavaOptions,
     Test / javaOptions ++= sparkJavaOptions,
+    // Lets the container tests find docker/** (MySQL schema, OpenSearch index template).
+    Test / javaOptions += s"-Dbusiness-search.root=${(ThisBuild / baseDirectory).value.getAbsolutePath}",
     libraryDependencies ++= Seq(
-      "org.apache.spark" %% "spark-sql"            % sparkVersion,
-      "org.apache.spark" %% "spark-sql-kafka-0-10" % sparkVersion,
-      "org.scalameta"    %% "munit"                % "1.3.6" % Test
+      "org.apache.spark"   %% "spark-sql"            % sparkVersion,
+      "org.apache.spark"   %% "spark-sql-kafka-0-10" % sparkVersion,
+      // Review text is read from MySQL when a business document is written.
+      "com.mysql"           % "mysql-connector-j"    % "9.7.0",
+      "org.scalameta"      %% "munit"                % "1.3.6" % Test,
+      "org.testcontainers"  % "testcontainers-mysql" % "2.0.5" % Test
     )
   )

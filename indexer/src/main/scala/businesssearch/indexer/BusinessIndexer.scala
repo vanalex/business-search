@@ -4,7 +4,8 @@ import org.apache.spark.sql.{DataFrame, Row, SparkSession}
 import org.apache.spark.sql.streaming.Trigger
 import org.slf4j.LoggerFactory
 
-/** Streams `yelp.yelp.business` change events from Redpanda into the OpenSearch `businesses` index.
+/** Streams `yelp.yelp.business` and `yelp.yelp.review` change events from Redpanda into the
+  * OpenSearch `businesses` index. Review text is read from MySQL when a document is written.
   *
   * Delivery is at-least-once: Spark commits Kafka offsets to the checkpoint only after a micro-batch
   * has been written, and replays are harmless because documents are keyed by business id.
@@ -25,22 +26,29 @@ object BusinessIndexer {
     if (!sys.props.contains("spark.master")) builder.master(config.sparkMaster)
     val spark = builder.getOrCreate()
 
-    val writer = new OpenSearchBulkWriter(config.openSearchUrl, config.index, config.bulkSize)
+    val reviewTexts = new MySqlReviewTexts(config.dbUrl, config.dbUser, config.dbPassword, config.maxReviewsPerBusiness)
+    val writer      = new OpenSearchBulkWriter(config.openSearchUrl, config.index, config.bulkSize, reviewTexts)
 
     val changes = spark.readStream
       .format("kafka")
       .option("kafka.bootstrap.servers", config.kafkaBootstrap)
-      .option("subscribe", config.topic)
+      .option("subscribe", s"${config.topic},${config.reviewTopic}")
       .option("startingOffsets", config.startingOffsets)
       .option("maxOffsetsPerTrigger", config.maxOffsetsPerTrigger)
       .load()
 
     val indexBatch: (DataFrame, Long) => Unit = (batch, batchId) => {
-      val writePartition: Iterator[Row] => Iterator[(Long, Long)] = rows => Iterator(writer.write(rows))
-      val counts = BusinessEvents.latestActions(batch).rdd.mapPartitions(writePartition).collect()
-      val (indexed, deleted) = counts.foldLeft((0L, 0L)) { case ((i, d), (pi, pd)) => (i + pi, d + pd) }
-      if (indexed + deleted > 0)
-        log.info(s"batch $batchId: indexed $indexed, deleted $deleted business(es) in '${config.index}'")
+      val writePartition: Iterator[Row] => Iterator[OpenSearchBulkWriter.Counts] = rows => Iterator(writer.write(rows))
+      val c = BusinessEvents
+        .latestActions(batch, config.reviewTopic)
+        .rdd
+        .mapPartitions(writePartition)
+        .collect()
+        .foldLeft(OpenSearchBulkWriter.Counts.Zero)(_ + _)
+      if (c.indexed + c.deleted + c.refreshed > 0)
+        log.info(
+          s"batch $batchId: indexed ${c.indexed}, deleted ${c.deleted}, refreshed reviews of ${c.refreshed} business(es) in '${config.index}'"
+        )
     }
 
     val query = changes.writeStream
@@ -51,7 +59,7 @@ object BusinessIndexer {
       .start()
 
     log.info(
-      s"business-indexer started: ${config.kafkaBootstrap}/${config.topic} -> ${config.openSearchUrl}/${config.index} " +
+      s"business-indexer started: ${config.kafkaBootstrap}/${config.topic},${config.reviewTopic} -> ${config.openSearchUrl}/${config.index} " +
         s"(checkpoint ${config.checkpointDir})"
     )
     query.awaitTermination()
