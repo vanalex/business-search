@@ -11,16 +11,26 @@ import org.http4s.dsl.io.*
 import org.http4s.headers.Location
 import org.http4s.{HttpRoutes, Request, Response, Uri}
 
-/** PUT /v1/businesses/{id}  - idempotent upsert of one business
+/** GET /v1/businesses/{id}  - one business, as stored in MySQL
+  * PUT /v1/businesses/{id}  - idempotent upsert of one business
   * POST /v1/businesses/batch - upsert up to [[BusinessRoutes.MaxBatchSize]] businesses
   */
 final class BusinessRoutes(repo: BusinessRepository):
   import BusinessRoutes.*
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
+    case GET -> Root / "v1" / "businesses" / id          => get(id)
     case req @ PUT -> Root / "v1" / "businesses" / id   => put(req, id)
     case req @ POST -> Root / "v1" / "businesses" / "batch" => batch(req)
   }
+
+  /** Ids that can never exist (wrong length or characters) are answered with 404 without a database lookup. */
+  private def get(id: String): IO[Response[IO]] =
+    val found = if BusinessValidation.IdPattern.matches(id) then repo.get(id) else IO.pure(None)
+    found.flatMap {
+      case Some(business) => Ok(JsonCodecs.business(business))
+      case None           => notFound
+    }
 
   private def put(req: Request[IO], id: String): IO[Response[IO]] =
     withJsonBody(req) { json =>
@@ -84,6 +94,9 @@ object BusinessRoutes:
   val MaxBatchSize = 500
 
   private type Checked = (Option[String], Either[List[FieldError], BusinessInput])
+
+  private val notFound: IO[Response[IO]] =
+    Problem(NotFound, "not-found", "Business not found", Some("No business exists with this id."))
 
   private def rawId(item: Json): Option[String] =
     item.asObject.flatMap(_("business_id")).flatMap(_.asString)

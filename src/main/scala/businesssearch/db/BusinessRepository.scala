@@ -9,6 +9,9 @@ import doobie.implicits.*
 import java.time.Instant
 
 trait BusinessRepository:
+  /** The stored business with this id, if any. */
+  def get(id: String): IO[Option[Business]]
+
   /** Inserts or updates one business and returns the stored row. */
   def upsert(business: BusinessInput): IO[(UpsertOutcome, Business)]
 
@@ -20,6 +23,9 @@ trait BusinessRepository:
   */
 final class DoobieBusinessRepository(xa: Transactor[IO]) extends BusinessRepository:
   import DoobieBusinessRepository.*
+
+  def get(id: String): IO[Option[Business]] =
+    selectById(id).option.transact(xa)
 
   def upsert(business: BusinessInput): IO[(UpsertOutcome, Business)] =
     (for

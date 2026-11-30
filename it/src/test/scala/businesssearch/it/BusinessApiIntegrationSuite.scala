@@ -88,6 +88,38 @@ class BusinessApiIntegrationSuite extends CatsEffectSuite:
 
   private def updatedAt(json: Json): Instant = Instant.parse(json.hcursor.get[String]("updated_at").toOption.get)
 
+  private def get(id: String): IO[(Status, Json)] =
+    val req = Request[IO](Method.GET, Uri.unsafeFromString(s"/v1/businesses/$id"))
+    env().app.run(req).flatMap(resp => resp.as[Json].map(j => (resp.status, j)))
+
+  // ----------------------------------------------------------------- GET --
+
+  test("GET reads a seeded business from MySQL, including review-derived stars and review_count") {
+    for
+      (status, json) <- get("b-0001")
+      stored         <- row("b-0001")
+    yield
+      assertEquals(status, Status.Ok)
+      val db = stored.getOrElse(fail("seed row b-0001 is missing"))
+      assertEquals(json.hcursor.get[String]("business_id"), Right("b-0001"))
+      assertEquals(json.hcursor.get[String]("name"), Right(db.name))
+      assertEquals(json.hcursor.get[Option[BigDecimal]]("stars"), Right(db.stars))
+      assertEquals(json.hcursor.get[Int]("review_count"), Right(db.reviewCount))
+      assertEquals(updatedAt(json).toEpochMilli, db.updatedAtMillis)
+  }
+
+  test("GET returns what PUT stored, and 404 for an id that does not exist") {
+    for
+      (_, _, putJson)     <- put("it-get", body())
+      (status, getJson)   <- get("it-get")
+      (missing, problem)  <- get("it-get-missing")
+    yield
+      assertEquals(status, Status.Ok)
+      assertEquals(getJson, putJson)
+      assertEquals(missing, Status.NotFound)
+      assertEquals(problem.hcursor.get[Int]("status"), Right(404))
+  }
+
   // ----------------------------------------------------------------- PUT --
 
   test("PUT creates the row in MySQL and returns 201 with the stored values") {

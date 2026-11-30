@@ -14,7 +14,7 @@ object BusinessValidation:
   val MaxCategories     = 50
   val MaxCategoryLength = 100
 
-  private val IdPattern     = "^[A-Za-z0-9_-]{1,22}$".r
+  private[http] val IdPattern = "^[A-Za-z0-9_-]{1,22}$".r
   private val AllowedFields = Set("business_id", "name", "address", "city", "state", "postal_code", "location", "categories", "is_open")
   private val ReadOnlyFields = Set("stars", "review_count", "updated_at")
 

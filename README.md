@@ -16,6 +16,8 @@ user most likely wants: relevant to the query, well rated, and close by.
     radius, each result with its distance.
   - **Filters** — one or more `category` values and `open=true|false`.
   - **Paging** (`page`, `size`).
+- **Business details** — `GET /v1/businesses/{id}` returns one business (address, location,
+  categories, rating, review count), straight from the source of truth, or a 404.
 - **Ranking** — text relevance, boosted by star rating and, when a location is given, by
   proximity (closer is better, with a smooth falloff across the radius).
 - **Keeping the catalogue up to date** — clients add or change businesses through the API

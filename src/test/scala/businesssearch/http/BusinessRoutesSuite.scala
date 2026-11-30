@@ -34,6 +34,59 @@ class BusinessRoutesSuite extends CatsEffectSuite:
   private def errorFields(json: Json): List[String] =
     json.hcursor.downField("errors").as[List[Json]].getOrElse(Nil).flatMap(_.hcursor.get[String]("field").toOption)
 
+  // ------------------------------------------------------------------ GET --
+
+  private def get(id: String) =
+    Request[IO](Method.GET, Uri.unsafeFromString(s"/v1/businesses/$id"))
+
+  test("GET returns 200 with the stored business") {
+    withRoutes { (app, _) =>
+      for
+        _    <- app.run(put("b-0100", valid))
+        resp <- app.run(get("b-0100"))
+        body <- resp.as[Json]
+      yield
+        assertEquals(resp.status, Status.Ok)
+        assertEquals(body.hcursor.get[String]("business_id"), Right("b-0100"))
+        assertEquals(body.hcursor.get[String]("name"), Right("Osteria Example"))
+        assertEquals(body.hcursor.get[List[String]]("categories"), Right(List("Restaurants", "Italian")))
+        assertEquals(body.hcursor.get[Int]("review_count"), Right(0))
+    }
+  }
+
+  test("GET returns the same body as the PUT that stored it") {
+    withRoutes { (app, _) =>
+      for
+        putBody <- app.run(put("b-0100", valid)).flatMap(_.as[Json])
+        getBody <- app.run(get("b-0100")).flatMap(_.as[Json])
+      yield assertEquals(getBody, putBody)
+    }
+  }
+
+  test("GET for an unknown id returns 404 as a problem document") {
+    withRoutes { (app, _) =>
+      for
+        resp <- app.run(get("b-9999"))
+        body <- resp.as[Json]
+      yield
+        assertEquals(resp.status, Status.NotFound)
+        assertEquals(resp.contentType.map(ct => s"${ct.mediaType.mainType}/${ct.mediaType.subType}"), Some("application/problem+json"))
+        assertEquals(body.hcursor.get[Int]("status"), Right(404))
+        assertEquals(body.hcursor.get[String]("type"), Right("https://business-search/errors/not-found"))
+    }
+  }
+
+  test("GET for an id that can never exist returns 404") {
+    withRoutes { (app, _) =>
+      for
+        tooLong <- app.run(get("x" * 23))
+        badChar <- app.run(get("b%200001"))
+      yield
+        assertEquals(tooLong.status, Status.NotFound)
+        assertEquals(badChar.status, Status.NotFound)
+    }
+  }
+
   // ------------------------------------------------------------------ PUT --
 
   test("PUT creates a new business and returns 201 with the stored row") {
