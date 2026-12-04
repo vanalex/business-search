@@ -4,6 +4,9 @@ import java.time.Instant
 
 final case class Location(lat: Double, lon: Double)
 
+/** Where an imported business came from, e.g. `Source("overture", "<gers id>")`. */
+final case class Source(name: String, id: String)
+
 /** A validated business as supplied by a client. `stars` and `review_count` are
   * deliberately absent: they are computed from reviews, never written by clients.
   */
@@ -16,7 +19,8 @@ final case class BusinessInput(
     postalCode: Option[String],
     location: Location,
     categories: List[String],
-    isOpen: Boolean
+    isOpen: Boolean,
+    source: Option[Source] = None
 )
 
 /** A business as stored in MySQL, including server-managed fields. */
@@ -30,6 +34,7 @@ final case class Business(
     location: Location,
     categories: List[String],
     isOpen: Boolean,
+    source: Option[Source],
     stars: Option[BigDecimal],
     reviewCount: Int,
     updatedAt: Instant

@@ -314,8 +314,8 @@ components:
       name: id
       in: path
       required: true
-      description: Business id (1–22 characters of letters, digits, `_` or `-`).
-      schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,22}$' }
+      description: Business id (1–64 characters of letters, digits, `_` or `-`).
+      schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
     UserId:
       name: X-User-Id
       in: header
@@ -366,7 +366,7 @@ components:
 
     BusinessId:
       type: string
-      pattern: '^[A-Za-z0-9_-]{1,22}$'
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
       example: abc123
 
     Location:
@@ -404,6 +404,16 @@ components:
             pattern: '^[^,]*$'
             description: Non-blank, no commas.
         is_open: { type: boolean, default: true }
+        source:
+          type: [string, 'null']
+          maxLength: 32
+          description: Where an imported business came from, e.g. `overture`. Give it together with `source_id`, or neither.
+          example: overture
+        source_id:
+          type: [string, 'null']
+          maxLength: 64
+          description: The business's id in `source`. Give it together with `source`, or neither.
+          example: 6c1b2f8e-3f0a-4d43-9d3e-5a7c1e2b9f40
 
     Business:
       type: object
@@ -420,6 +430,10 @@ components:
           type: array
           items: { type: string }
         is_open: { type: boolean }
+        source:
+          type: [string, 'null']
+          description: Where an imported business came from; null for businesses created through the API. Not in search results.
+        source_id: { type: [string, 'null'], description: The business's id in `source`. Not in search results. }
         stars:
           type: [number, 'null']
           description: Average rating, derived from reviews. Read-only.

@@ -2,7 +2,7 @@
 USE yelp;
 
 CREATE TABLE business (
-  business_id   VARCHAR(22)    NOT NULL PRIMARY KEY,
+  business_id   VARCHAR(64)    NOT NULL PRIMARY KEY,
   name          VARCHAR(255)   NOT NULL,
   address       VARCHAR(255),
   city          VARCHAR(100),
@@ -14,12 +14,17 @@ CREATE TABLE business (
   review_count  INT            NOT NULL DEFAULT 0,
   is_open       BOOLEAN        NOT NULL DEFAULT TRUE,
   categories    TEXT,
-  updated_at    TIMESTAMP(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+  -- Where an imported business came from (e.g. 'overture') and its id there; NULL for API-created rows.
+  source        VARCHAR(32),
+  source_id     VARCHAR(64),
+  updated_at    TIMESTAMP(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  -- Not unique: an upsert hitting a second unique key would update the wrong row.
+  KEY idx_business_source (source, source_id)
 );
 
 CREATE TABLE review (
   review_id     VARCHAR(22)    NOT NULL PRIMARY KEY,
-  business_id   VARCHAR(22)    NOT NULL,
+  business_id   VARCHAR(64)    NOT NULL,
   user_id       VARCHAR(22)    NOT NULL,
   stars         TINYINT        NOT NULL,
   text          MEDIUMTEXT,

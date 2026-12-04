@@ -138,6 +138,30 @@ class BusinessApiIntegrationSuite extends CatsEffectSuite:
       assert(JDuration.between(updatedAt(json), Instant.now()).abs.toMinutes < 2, s"updated_at=${updatedAt(json)}")
   }
 
+  test("a 64-character id and source / source_id are stored in MySQL and read back") {
+    val id       = "it-" + "o" * 61
+    val sourceId = "6c1b2f8e-3f0a-4d43-9d3e-5a7c1e2b9f40"
+    val imported = body().deepMerge(Json.obj("source" -> Json.fromString("overture"), "source_id" -> Json.fromString(sourceId)))
+    for
+      (status, _, _)   <- put(id, imported)
+      (_, getJson)     <- get(id)
+      stored           <- sql"SELECT source, source_id FROM business WHERE business_id = $id"
+                            .query[(Option[String], Option[String])].option.transact(env().xa)
+      (cleared, _, _)  <- put(id, body())
+      afterClear       <- sql"SELECT source, source_id FROM business WHERE business_id = $id"
+                            .query[(Option[String], Option[String])].option.transact(env().xa)
+    yield
+      assertEquals(status, Status.Created)
+      assertEquals(id.length, 64)
+      assertEquals(getJson.hcursor.get[String]("business_id"), Right(id))
+      assertEquals(getJson.hcursor.get[String]("source"), Right("overture"))
+      assertEquals(getJson.hcursor.get[String]("source_id"), Right(sourceId))
+      assertEquals(stored, Some((Some("overture"), Some(sourceId))))
+      // PUT replaces the whole resource, so leaving the source out clears it.
+      assertEquals(cleared, Status.Ok)
+      assertEquals(afterClear, Some((None, None)))
+  }
+
   test("PUT with an identical body is a no-op: 200, unchanged, updated_at not bumped") {
     for
       (_, _, first)      <- put("it-same", body())

@@ -55,10 +55,12 @@ object DoobieBusinessRepository:
   private def upsertSql(b: BusinessInput): Update0 =
     sql"""
       INSERT INTO business
-        (business_id, name, address, city, state, postal_code, latitude, longitude, categories, is_open)
+        (business_id, name, address, city, state, postal_code, latitude, longitude, categories, is_open,
+         source, source_id)
       VALUES
         (${b.businessId}, ${b.name}, ${b.address}, ${b.city}, ${b.state}, ${b.postalCode},
-         ${b.location.lat}, ${b.location.lon}, ${categoriesToColumn(b.categories)}, ${b.isOpen})
+         ${b.location.lat}, ${b.location.lon}, ${categoriesToColumn(b.categories)}, ${b.isOpen},
+         ${b.source.map(_.name)}, ${b.source.map(_.id)})
       AS new
       ON DUPLICATE KEY UPDATE
         name        = new.name,
@@ -69,7 +71,9 @@ object DoobieBusinessRepository:
         latitude    = new.latitude,
         longitude   = new.longitude,
         categories  = new.categories,
-        is_open     = new.is_open
+        is_open     = new.is_open,
+        source      = new.source,
+        source_id   = new.source_id
     """.update
 
   private type Row = (
@@ -83,6 +87,8 @@ object DoobieBusinessRepository:
       Double,
       Option[String],
       Boolean,
+      Option[String],
+      Option[String],
       Option[BigDecimal],
       Int,
       Long
@@ -92,11 +98,11 @@ object DoobieBusinessRepository:
   private def selectById(id: String): Query0[Business] =
     sql"""
       SELECT business_id, name, address, city, state, postal_code, latitude, longitude,
-             categories, is_open, stars, review_count,
+             categories, is_open, source, source_id, stars, review_count,
              CAST(UNIX_TIMESTAMP(updated_at) * 1000 AS SIGNED)
       FROM business
       WHERE business_id = $id
-    """.query[Row].map { case (id, name, address, city, state, postal, lat, lon, cats, open, stars, reviews, updatedMs) =>
+    """.query[Row].map { case (id, name, address, city, state, postal, lat, lon, cats, open, srcName, srcId, stars, reviews, updatedMs) =>
       Business(
         businessId = id,
         name = name,
@@ -107,6 +113,7 @@ object DoobieBusinessRepository:
         location = Location(lat, lon),
         categories = categoriesFromColumn(cats),
         isOpen = open,
+        source = (srcName, srcId).mapN(Source.apply),
         stars = stars,
         reviewCount = reviews,
         updatedAt = Instant.ofEpochMilli(updatedMs)

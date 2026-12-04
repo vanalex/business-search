@@ -1,6 +1,6 @@
 package businesssearch.http
 
-import businesssearch.domain.{BusinessInput, Location}
+import businesssearch.domain.{BusinessInput, Location, Source}
 import cats.data.ValidatedNel
 import cats.syntax.all.*
 import io.circe.{Decoder, Json, JsonObject}
@@ -14,8 +14,12 @@ object BusinessValidation:
   val MaxCategories     = 50
   val MaxCategoryLength = 100
 
-  private[http] val IdPattern = "^[A-Za-z0-9_-]{1,22}$".r
-  private val AllowedFields = Set("business_id", "name", "address", "city", "state", "postal_code", "location", "categories", "is_open")
+  /** Business ids: long enough for ids derived from imported data (e.g. Overture's 36-character ids). */
+  private[http] val IdPattern = "^[A-Za-z0-9_-]{1,64}$".r
+  /** User ids (X-User-Id), the shape of Yelp ids. */
+  private[http] val UserIdPattern = "^[A-Za-z0-9_-]{1,22}$".r
+  private val AllowedFields =
+    Set("business_id", "name", "address", "city", "state", "postal_code", "location", "categories", "is_open", "source", "source_id")
   private val ReadOnlyFields = Set("stars", "review_count", "updated_at")
 
   /** @param pathId the id from the URL for PUT, or None for batch items (which must carry `business_id`). */
@@ -33,9 +37,10 @@ object BusinessValidation:
           optionalString(obj, "postal_code", 20),
           location(obj),
           categories(obj),
-          typed[Boolean](obj, "is_open", "a boolean").map(_.getOrElse(true))
-        ).mapN { (_, id, name, address, city, state, postal, loc, cats, isOpen) =>
-          BusinessInput(id, name, address, city, state, postal, loc, cats, isOpen)
+          typed[Boolean](obj, "is_open", "a boolean").map(_.getOrElse(true)),
+          source(obj)
+        ).mapN { (_, id, name, address, city, state, postal, loc, cats, isOpen, src) =>
+          BusinessInput(id, name, address, city, state, postal, loc, cats, isOpen, src)
         }
 
   private def error(field: String, message: String) = FieldError(field, message)
@@ -73,7 +78,16 @@ object BusinessValidation:
           pathId.orElse(bodyId) match
             case None                                   => error("business_id", "is required").invalidNel
             case Some(id) if IdPattern.matches(id)      => id.validNel
-            case Some(_) => error("business_id", "must be 1-22 characters of letters, digits, '_' or '-'").invalidNel
+            case Some(_) => error("business_id", "must be 1-64 characters of letters, digits, '_' or '-'").invalidNel
+    }
+
+  /** `source` and `source_id` come together or not at all. */
+  private def source(obj: JsonObject): Result[Option[Source]] =
+    (optionalString(obj, "source", 32), optionalString(obj, "source_id", 64)).tupled.andThen {
+      case (Some(name), Some(id)) => Source(name, id).some.validNel
+      case (None, None)           => none[Source].validNel
+      case (Some(_), None)        => error("source_id", "is required when source is given").invalidNel
+      case (None, Some(_))        => error("source", "is required when source_id is given").invalidNel
     }
 
   private def location(obj: JsonObject): Result[Location] =

@@ -16,14 +16,19 @@ object JsonCodecs:
     "location"     -> Json.obj("lat" -> b.location.lat.asJson, "lon" -> b.location.lon.asJson),
     "categories"   -> b.categories.asJson,
     "is_open"      -> b.isOpen.asJson,
+    "source"       -> b.source.map(_.name).asJson,
+    "source_id"    -> b.source.map(_.id).asJson,
     "stars"        -> b.stars.asJson,
     "review_count" -> b.reviewCount.asJson,
     "updated_at"   -> b.updatedAt.toString.asJson
   )
 
-  /** A business plus its search fields: `distance_m` (whole metres, only with a location) and `score`. */
+  /** A business plus its search fields: `distance_m` (whole metres, only with a location) and `score`.
+    * `source` / `source_id` are left out: they are not in the search index.
+    */
   def searchHit(h: SearchHit): Json =
-    business(h.business).mapObject { obj =>
+    business(h.business).mapObject { full =>
+      val obj          = full.remove("source").remove("source_id")
       val withDistance = h.distanceMeters.fold(obj)(d => obj.add("distance_m", math.round(d).asJson))
       withDistance.add("score", h.score.asJson)
     }

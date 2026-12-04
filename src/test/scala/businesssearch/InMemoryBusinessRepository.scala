@@ -22,6 +22,7 @@ final class InMemoryBusinessRepository(val store: Ref[IO, Map[String, Business]]
         location = input.location,
         categories = input.categories,
         isOpen = input.isOpen,
+        source = input.source,
         stars = existing.flatMap(_.stars),
         reviewCount = existing.map(_.reviewCount).getOrElse(0),
         updatedAt = Instant.parse("2026-11-28T12:00:00Z")

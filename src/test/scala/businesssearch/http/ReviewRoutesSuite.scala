@@ -179,10 +179,11 @@ class ReviewRoutesSuite extends CatsEffectSuite:
       for
         (missing, problem) <- run(app, base)
         (invalid, _)       <- run(app, asUser(Some("not a valid id!"), base))
+        (tooLong, _)       <- run(app, asUser(Some("u" * 23), base)) // user ids stay at 22, unlike business ids
         (deleted, _)       <- run(app, Request[IO](Method.DELETE, Uri.unsafeFromString("/v1/businesses/b-1/review")))
         rating             <- rating(app)
       yield
-        assertEquals((missing, invalid, deleted), (Status.Unauthorized, Status.Unauthorized, Status.Unauthorized))
+        assertEquals((missing, invalid, tooLong, deleted), (Status.Unauthorized, Status.Unauthorized, Status.Unauthorized, Status.Unauthorized))
         assertEquals(problem.hcursor.get[String]("type"), Right("https://business-search/errors/unauthenticated"))
         assertEquals(rating, (None, 0))
     }

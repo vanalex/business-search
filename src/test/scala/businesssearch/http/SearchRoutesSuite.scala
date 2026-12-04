@@ -23,6 +23,7 @@ class SearchRoutesSuite extends CatsEffectSuite:
     location = Location(37.788, -122.4075),
     categories = List("Restaurants", "Italian"),
     isOpen = true,
+    source = None,
     stars = Some(BigDecimal("4.5")),
     reviewCount = 2,
     updatedAt = Instant.parse("2026-11-28T12:00:00Z")

@@ -79,7 +79,7 @@ class BusinessRoutesSuite extends CatsEffectSuite:
   test("GET for an id that can never exist returns 404") {
     withRoutes { (app, _) =>
       for
-        tooLong <- app.run(get("x" * 23))
+        tooLong <- app.run(get("x" * 65))
         badChar <- app.run(get("b%200001"))
       yield
         assertEquals(tooLong.status, Status.NotFound)
@@ -158,10 +158,56 @@ class BusinessRoutesSuite extends CatsEffectSuite:
     withRoutes { (app, _) =>
       for
         mismatch <- app.run(put("b-0100", valid.deepMerge(Json.obj("business_id" -> Json.fromString("b-0200")))))
-        badId    <- app.run(put("this-id-is-far-too-long-for-the-column", valid))
+        badId    <- app.run(put("x" * 65, valid))
       yield
         assertEquals(mismatch.status, Status.UnprocessableContent)
         assertEquals(badId.status, Status.UnprocessableContent)
+    }
+  }
+
+  test("PUT accepts a 64-character id, such as an Overture id with a prefix") {
+    withRoutes { (app, repo) =>
+      val overtureId = "ovt-08f2830828d3a2d2037b5aed1c8a2d6a"
+      for
+        uuid   <- app.run(put("ovt-6c1b2f8e-3f0a-4d43-9d3e-5a7c1e2b9f40", valid))
+        max    <- app.run(put("x" * 64, valid))
+        legacy <- app.run(put(overtureId, valid))
+        got    <- app.run(get("x" * 64))
+      yield
+        assertEquals(uuid.status, Status.Created)
+        assertEquals(max.status, Status.Created)
+        assertEquals(legacy.status, Status.Created)
+        assertEquals(got.status, Status.Ok)
+    }
+  }
+
+  test("PUT stores source and source_id, and returns them") {
+    withRoutes { (app, repo) =>
+      val body = valid.deepMerge(Json.obj("source" -> Json.fromString("overture"), "source_id" -> Json.fromString("6c1b2f8e-3f0a-4d43-9d3e-5a7c1e2b9f40")))
+      for
+        resp   <- app.run(put("b-0100", body))
+        json   <- resp.as[Json]
+        plain  <- app.run(put("b-0101", valid)).flatMap(_.as[Json])
+      yield
+        assertEquals(resp.status, Status.Created)
+        assertEquals(json.hcursor.get[String]("source"), Right("overture"))
+        assertEquals(json.hcursor.get[String]("source_id"), Right("6c1b2f8e-3f0a-4d43-9d3e-5a7c1e2b9f40"))
+        assert(plain.hcursor.downField("source").focus.exists(_.isNull))
+        assert(plain.hcursor.downField("source_id").focus.exists(_.isNull))
+    }
+  }
+
+  test("PUT requires source and source_id together, within their lengths") {
+    withRoutes { (app, _) =>
+      for
+        onlySource <- app.run(put("b-0100", valid.deepMerge(Json.obj("source" -> Json.fromString("overture"))))).flatMap(_.as[Json])
+        onlyId     <- app.run(put("b-0100", valid.deepMerge(Json.obj("source_id" -> Json.fromString("abc"))))).flatMap(_.as[Json])
+        tooLong    <- app.run(put("b-0100", valid.deepMerge(Json.obj(
+                        "source" -> Json.fromString("s" * 33), "source_id" -> Json.fromString("i" * 65))))).flatMap(_.as[Json])
+      yield
+        assertEquals(errorFields(onlySource), List("source_id"))
+        assertEquals(errorFields(onlyId), List("source"))
+        assertEquals(errorFields(tooLong).toSet, Set("source", "source_id"))
     }
   }
 

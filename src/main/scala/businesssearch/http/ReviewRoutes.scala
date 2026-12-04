@@ -73,7 +73,7 @@ object ReviewRoutes:
 
   private def withUser(req: Request[IO])(f: String => IO[Response[IO]]): IO[Response[IO]] =
     req.headers.get(UserIdHeader).map(_.head.value.trim) match
-      case Some(userId) if BusinessValidation.IdPattern.matches(userId) => f(userId)
+      case Some(userId) if BusinessValidation.UserIdPattern.matches(userId) => f(userId)
       case Some(_) =>
         Problem(Status.Unauthorized, "unauthenticated", "Invalid user id", Some("X-User-Id must be 1-22 characters of letters, digits, '_' or '-'."))
       case None =>

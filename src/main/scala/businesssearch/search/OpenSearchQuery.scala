@@ -107,7 +107,7 @@ object OpenSearchQuery:
       reviewCount <- c.get[Option[Int]]("review_count")
       updatedAt   <- c.get[Instant]("updated_at")
     yield Business(id, name, address, city, state, postal, Location(lat, lon), categories.getOrElse(Nil),
-      isOpen.getOrElse(true), stars, reviewCount.getOrElse(0), updatedAt)
+      isOpen.getOrElse(true), None, stars, reviewCount.getOrElse(0), updatedAt)
 
   private def sort(q: SearchQuery): Json =
     val tieBreak = Json.obj("business_id" -> "asc".asJson)
