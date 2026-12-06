@@ -71,10 +71,41 @@ Useful UIs: Redpanda Console at http://localhost:8080, OpenSearch Dashboards at 
 Configuration is read from environment variables (`HTTP_PORT`, `DB_URL`, `OPENSEARCH_URL`, …);
 the defaults match `docker-compose.yml`.
 
+### Real data: Overture Places
+
+`importer/` is a Spark batch job that reads one area of [Overture Places](https://docs.overturemaps.org/guides/places/)
+straight from its public S3 bucket (GeoParquet, no credentials) and writes it through
+`POST /v1/businesses/batch`, so CDC and the indexer make it searchable like any other write.
+
+```sh
+make import-dry                      # Berlin -> target/overture/items.jsonl, API not called
+make import                          # Berlin -> the API (must be running)
+make import BBOX=-122.5149,37.7081,-122.357,37.8324              # San Francisco (~68k places)
+make import BBOX=9.73,53.39,10.33,53.74 REGION=HH MIN_CONFIDENCE=0.7   # Hamburg, the city state only
+```
+
+- The default area is the state of Berlin: its bounding box, plus `REGION=BE`, because the box also
+  covers parts of Brandenburg (Potsdam, …). The region filter drops places whose region is another one
+  and keeps places with no region (about a quarter have none), so a few Brandenburg places without a
+  region still come in. `REGION=none` turns the filter off.
+
+- Before reading Overture, `make import` checks that the API answers (a lookup of a business that does not
+  exist must give 404) and stops at once with a clear message if it doesn't. `import-dry` skips the check.
+- Ids are `ovt-<overture id>` with `source = overture`, so re-running updates the same rows.
+  Places that disappear from Overture are not deleted.
+- Location comes from the WKB `geometry` (the `bbox` columns are float32, about 1 m off).
+- Categories are Overture's taxonomy made readable (`italian_restaurant` → `Italian Restaurant`),
+  with the hierarchy above it (`Eat And Drink`, `Restaurant`) and the alternates.
+- `operating_status` other than `open` imports as `is_open = false`. Overture has no ratings: `stars` stays null.
+- Settings: `IMPORT_BBOX` (`west,south,east,north`; default Berlin), `IMPORT_REGION` (`BE` or `DE-BE`; default
+  `BE` with the default area, none with your own `IMPORT_BBOX`), `IMPORT_RELEASE` (default: the latest),
+  `IMPORT_MIN_CONFIDENCE` (default 0.5), `IMPORT_LIMIT`, `IMPORT_OUTPUT` (dry run to a file), `API_URL`.
+
 ### Tests
 
 ```sh
 sbt test            # unit tests
 sbt it/test         # integration tests against real MySQL/OpenSearch (needs Docker)
 sbt indexer/test    # indexer tests
+sbt importer/test   # Overture importer tests
 ```

@@ -111,3 +111,30 @@ lazy val indexer = project
       "org.testcontainers"  % "testcontainers-mysql" % "2.0.5" % Test
     )
   )
+
+// ----------------------------------------------------------------- importer --
+// Spark batch job: one area of Overture Places (public GeoParquet on S3) -> the batch API.
+// Same Scala 2.13 / JDK 21 setup as the indexer. Run with `sbt importer/run` (see README).
+lazy val importer = project
+  .in(file("importer"))
+  .settings(
+    name := "business-importer",
+    scalaVersion := "2.13.18",
+    scalacOptions ++= Seq("-deprecation", "-feature"),
+    publish / skip := true,
+    run / fork := true,
+    Test / fork := true,
+    run / javaHome := sparkJavaHome,
+    Test / javaHome := sparkJavaHome,
+    run / javaOptions ++= sparkJavaOptions,
+    Test / javaOptions ++= sparkJavaOptions,
+    // Pass IMPORT_* / API_URL through to the forked JVM.
+    run / envVars := sys.env.filter { case (k, _) => k.startsWith("IMPORT_") || k == "API_URL" },
+    libraryDependencies ++= Seq(
+      "org.apache.spark" %% "spark-sql"  % sparkVersion,
+      // s3a:// for the Overture bucket. Must match the Hadoop that Spark ships (hadoop-client-api);
+      // brings the AWS SDK v2 bundle with it.
+      "org.apache.hadoop" % "hadoop-aws" % "3.5.0",
+      "org.scalameta"    %% "munit"      % "1.3.6" % Test
+    )
+  )
