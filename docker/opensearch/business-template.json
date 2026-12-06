@@ -3,14 +3,22 @@
   "template": {
     "settings": {
       "number_of_shards": 1,
-      "number_of_replicas": 0
+      "number_of_replicas": 0,
+      "analysis": {
+        "analyzer": {
+          "folded": {
+            "tokenizer": "standard",
+            "filter": ["lowercase", "german_normalization", "asciifolding"]
+          }
+        }
+      }
     },
     "mappings": {
       "dynamic": "strict",
       "properties": {
         "business_id":  { "type": "keyword" },
-        "name":         { "type": "text", "fields": { "raw": { "type": "keyword" } } },
-        "address":      { "type": "text" },
+        "name":         { "type": "text", "analyzer": "folded", "fields": { "raw": { "type": "keyword" } } },
+        "address":      { "type": "text", "analyzer": "folded" },
         "city":         { "type": "keyword" },
         "state":        { "type": "keyword" },
         "postal_code":  { "type": "keyword" },
@@ -18,8 +26,8 @@
         "stars":        { "type": "float" },
         "review_count": { "type": "integer" },
         "is_open":      { "type": "boolean" },
-        "categories":   { "type": "text", "fields": { "raw": { "type": "keyword" } } },
-        "review_text":  { "type": "text" },
+        "categories":   { "type": "text", "analyzer": "folded", "fields": { "raw": { "type": "keyword" } } },
+        "review_text":  { "type": "text", "analyzer": "folded" },
         "updated_at":   { "type": "date" }
       }
     }

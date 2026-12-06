@@ -4,6 +4,7 @@ import businesssearch.config.OpenSearchConfig
 import businesssearch.http.SearchRoutes
 import businesssearch.search.OpenSearchRepository
 import cats.effect.{IO, Resource}
+import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
 import munit.CatsEffectSuite
@@ -71,6 +72,7 @@ class SearchApiIntegrationSuite extends CatsEffectSuite:
     doc("it-tacos-good", "Twin Tacos North", Lat + 0.002, Lon + 0.002, List("Restaurants", "Mexican"), Some(4.5)),
     doc("it-tacos-bad", "Twin Tacos South", Lat + 0.002, Lon + 0.002, List("Restaurants", "Mexican"), Some(1.5)),
     doc("it-hidden", "Hidden Spot", Lat + 0.003, Lon, List("Restaurants"), Some(4.0), reviewText = Some("Quiet room, great carbonara.")),
+    doc("it-doner", "Berliner Döner", Lat - 0.015, Lon, List("Restaurants", "Imbiss"), Some(4.0), reviewText = Some("Best café on the block.")),
     doc("it-sushi-ny", "Pizza and Sushi NYC", 40.7128, -74.0060, List("Restaurants", "Pizza", "Sushi Bars"), Some(4.0)),
     // Taveuni, Fiji, where the ±180° meridian crosses land: two businesses either side of it, one 10 km away.
     doc("it-dateline-east", "Dateline East Cafe", -16.8, 179.995, List("Cafes"), Some(3.0)),
@@ -176,6 +178,14 @@ class SearchApiIntegrationSuite extends CatsEffectSuite:
 
   test("text in reviews is searchable") {
     search(near("q=carbonara")).map((_, json) => assertEquals(ids(json), List("it-hidden")))
+  }
+
+  test("accents and German spellings match the plain letters") {
+    // döner, DÖNER, doner and doener all find "Berliner Döner"; "cafe" finds "café" in its review.
+    val queries = List("q=d%C3%B6ner", "q=D%C3%96NER", "q=doner", "q=doener", "q=cafe", "q=caf%C3%A9")
+    queries.traverse(q => search(near(q)).map((_, json) => q -> ids(json))).map { results =>
+      results.foreach((q, found) => assertEquals(found, List("it-doner"), q))
+    }
   }
 
   test("pages do not overlap and cover every match") {
