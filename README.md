@@ -28,15 +28,65 @@ user most likely wants: relevant to the query, well rated, and close by.
 - **Clear errors** — invalid requests get a 400 explaining which parameter is wrong and why;
   a slow or unavailable search backend gets its own status instead of a generic failure.
 
-### How it works
+## Architecture
 
-```
-API (PUT/POST) ──► MySQL ──► Debezium ──► Redpanda ──► Spark indexer ──► OpenSearch ◄── API (GET /v1/search)
-```
+![Architecture: clients and the Overture importer write through the API into MySQL; Debezium streams binlog changes through Redpanda to a Spark indexer that writes OpenSearch; searches read OpenSearch, details read MySQL](docs/architecture.png)
 
-MySQL is the source of truth. Every change is captured from its binlog by Debezium,
-streamed through Redpanda (Kafka), and written into OpenSearch by a Spark Structured
-Streaming job (`indexer/`). Searches are served from OpenSearch.
+The design separates writing from searching. **MySQL is the source of truth**: every write
+lands there first, in a transaction. **OpenSearch is a read model** built from MySQL's change
+stream, used only for search. It can be thrown away and rebuilt from MySQL at any time.
+Nothing writes to OpenSearch except the indexer.
+
+The numbers match the diagram:
+
+1. **A client writes.** `PUT /v1/businesses/{id}` or `POST /v1/businesses/batch` (up to 500)
+   upserts businesses, and `PUT`/`DELETE /v1/businesses/{id}/review` writes reviews. The API
+   validates the request and answers with problem+json errors when it is wrong. The Overture
+   importer (`importer/`, a Spark batch job reading GeoParquet from S3) is just another client
+   of the batch endpoint, so imported places get the same validation and indexing.
+2. **MySQL stores it.** Businesses are upserted (the response says `created`, `updated` or
+   `unchanged`). A review write locks the business row and recalculates its `stars` and
+   `review_count` in the same transaction, so ratings never disagree with the reviews.
+3. **Debezium captures the change.** It reads MySQL's binlog (row format, GTID) and publishes
+   one JSON event per changed row to the Redpanda topics `yelp.yelp.business` and
+   `yelp.yelp.review`, keyed by `business_id`. All events of one business are therefore in
+   order in the same partition. The API never publishes events itself, so a write can't reach
+   MySQL and be missed by the index.
+4. **The indexer consumes the events.** `indexer/` is a Spark Structured Streaming job that
+   reads a micro-batch every 2 seconds and keeps only the latest event per business. For each
+   business it is about to index, it reads the newest 100 review texts from MySQL, so the
+   document always has the current reviews, whatever order the events came in.
+5. **OpenSearch is updated.** The indexer sends `_bulk` index, delete or partial-update
+   requests to the `businesses` index, using the business id as the document id. Spark
+   records its progress (Kafka offsets) in a checkpoint only after OpenSearch has accepted a
+   batch. After a crash it replays from the checkpoint, which is harmless because a document
+   written twice ends up the same.
+6. **A client searches.** `GET /v1/search` turns the parameters into a `function_score`
+   query: text relevance (name, categories, address, review text) multiplied by a rating
+   factor and, with a location, a distance decay. Radius, category and open/closed are filters.
+   `GET /v1/businesses/{id}` and the review reads go straight to MySQL instead.
+
+What follows from this design:
+
+- **Search is eventually consistent.** A write shows up in search a few seconds later (CDC plus
+  the indexer's 2-second trigger). Detail reads come from MySQL, so they show a write at once.
+- **Writes don't depend on search.** If OpenSearch or the indexer is down, writes still succeed
+  and the index catches up from Redpanda when the indexer is back. If OpenSearch is down,
+  search answers 503, or 504 when it is too slow.
+- **One write path.** Clients and importers go through the same API and the same CDC pipeline,
+  so there is no second way for data to enter the index.
+
+| Component | Role | Code / config |
+|---|---|---|
+| API | HTTP API: validation, writes to MySQL, search queries to OpenSearch | `src/` (Scala 3, http4s, doobie) |
+| MySQL 8.4 | Source of truth: `business`, `review` | `docker/mysql/` |
+| Debezium | Change data capture from the binlog | `docker/debezium/mysql-connector.json` |
+| Redpanda | Kafka-compatible broker for the change events | `docker-compose.yml` |
+| Indexer | Change events → OpenSearch documents | `indexer/` (Scala 2.13, Spark) |
+| OpenSearch | Search index (`businesses`, strict mapping) | `docker/opensearch/business-template.json` |
+| Importer | Overture Places → batch API | `importer/` (Scala 2.13, Spark) |
+
+The diagram is drawn by `docs/architecture.py`; edit it and run it (needs matplotlib) to update the PNG.
 
 ## Running it locally
 
