@@ -73,6 +73,9 @@ class SearchApiIntegrationSuite extends CatsEffectSuite:
     doc("it-tacos-bad", "Twin Tacos South", Lat + 0.002, Lon + 0.002, List("Restaurants", "Mexican"), Some(1.5)),
     doc("it-hidden", "Hidden Spot", Lat + 0.003, Lon, List("Restaurants"), Some(4.0), reviewText = Some("Quiet room, great carbonara.")),
     doc("it-doner", "Berliner Döner", Lat - 0.015, Lon, List("Restaurants", "Imbiss"), Some(4.0), reviewText = Some("Best café on the block.")),
+    // Alexanderplatz, Berlin: the same place and rating, one name a correct match for "pizza", one only a near miss.
+    doc("it-berlin-pizza", "Mitte Pizza", 52.5219, 13.4132, List("Restaurants"), Some(4.0)),
+    doc("it-berlin-piazza", "Mitte Piazza", 52.5219, 13.4132, List("Restaurants"), Some(4.0)),
     doc("it-sushi-ny", "Pizza and Sushi NYC", 40.7128, -74.0060, List("Restaurants", "Pizza", "Sushi Bars"), Some(4.0)),
     // Taveuni, Fiji, where the ±180° meridian crosses land: two businesses either side of it, one 10 km away.
     doc("it-dateline-east", "Dateline East Cafe", -16.8, 179.995, List("Cafes"), Some(3.0)),
@@ -188,6 +191,25 @@ class SearchApiIntegrationSuite extends CatsEffectSuite:
     }
   }
 
+  test("a typo still finds the business") {
+    for
+      (_, typo)  <- search(near("q=pizzza"))
+      (_, typo2) <- search(near("q=tacoz"))
+    yield
+      assertEquals(ids(typo).toSet, Set("it-pizza-near", "it-pizza-far", "it-pizza-closed"))
+      assertEquals(ids(typo2).toSet, Set("it-tacos-good", "it-tacos-bad"))
+  }
+
+  test("a correct spelling ranks above a near miss") {
+    search(uri"/v1/search?q=pizza&lat=52.5219&lon=13.4132&radius=1km").map { (_, json) =>
+      assertEquals(ids(json), List("it-berlin-pizza", "it-berlin-piazza"))
+    }
+  }
+
+  test("the first letter must be right") {
+    search(near("q=bizza")).map((_, json) => assertEquals(ids(json), Nil))
+  }
+
   test("pages do not overlap and cover every match") {
     for
       (_, p1) <- search(near("size=3&page=1"))
@@ -197,7 +219,7 @@ class SearchApiIntegrationSuite extends CatsEffectSuite:
       val all = ids(p1) ++ ids(p2) ++ ids(p3)
       assertEquals(ids(p1).size, 3)
       assertEquals(all.distinct.size, all.size)
-      val farAway = Set("it-sushi-ny", "it-dateline-east", "it-dateline-west", "it-dateline-far", "it-pole-a", "it-pole-b")
+      val farAway = Set("it-berlin-pizza", "it-berlin-piazza", "it-sushi-ny", "it-dateline-east", "it-dateline-west", "it-dateline-far", "it-pole-a", "it-pole-b")
       assertEquals(all.toSet, docs.map(_.hcursor.get[String]("business_id").toOption.get).toSet -- farAway)
       assertEquals(p2.hcursor.get[Int]("page"), Right(2))
   }

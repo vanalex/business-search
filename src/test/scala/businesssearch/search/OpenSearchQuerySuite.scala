@@ -31,7 +31,15 @@ class OpenSearchQuerySuite extends munit.FunSuite:
     val body = OpenSearchQuery.body(q, 750.millis)
     val fs   = at(body, "query", "function_score")
 
-    assertEquals(at(fs, "query", "bool", "must", "multi_match", "query"), Json.fromString("pizza"))
+    val text = at(fs, "query", "bool", "must", "bool")
+    assertEquals(at(text, "minimum_should_match"), Json.fromInt(1))
+    assertEquals(at(text, "should", "0", "multi_match", "query"), Json.fromString("pizza"))
+    assert(at(text, "should", "0", "multi_match").asObject.exists(!_.contains("fuzziness")))
+    val fuzzy = at(text, "should", "1", "multi_match")
+    assertEquals(at(fuzzy, "query"), Json.fromString("pizza"))
+    assertEquals(at(fuzzy, "fuzziness"), Json.fromString("AUTO"))
+    assertEquals(at(fuzzy, "fields"), Json.arr(Json.fromString("name^3"), Json.fromString("categories^2")))
+    assertEquals(at(fuzzy, "boost"), Json.fromDoubleOrNull(0.5))
     val filters = at(fs, "query", "bool", "filter").asArray.get
     assertEquals(filters.flatMap(_.asObject.flatMap(_.keys.headOption)).toList, List("geo_distance", "terms", "term"))
     assertEquals(at(filters(0), "geo_distance", "distance"), Json.fromString("1000m"))

@@ -22,6 +22,8 @@ import scala.concurrent.duration.FiniteDuration
   */
 object OpenSearchQuery:
   val TextFields: List[String] = List("name^3", "categories^2", "address", "review_text")
+  val FuzzyFields: List[String] = List("name^3", "categories^2")
+  val FuzzyBoost: Double        = 0.5
   val MissingStars: Double     = 3.0
 
   /** Everything except review_text, which can be large and is not part of the response. */
@@ -32,7 +34,7 @@ object OpenSearchQuery:
 
   def body(q: SearchQuery, timeout: FiniteDuration): Json =
     val textQuery = q.text match
-      case Some(text) => Json.obj("multi_match" -> Json.obj("query" -> text.asJson, "fields" -> TextFields.asJson))
+      case Some(text) => Json.obj("bool" -> Json.obj("should" -> Json.arr(exact(text), fuzzy(text)), "minimum_should_match" -> 1.asJson))
       case None       => Json.obj("match_all" -> Json.obj())
 
     val filters = List(
@@ -108,6 +110,25 @@ object OpenSearchQuery:
       updatedAt   <- c.get[Instant]("updated_at")
     yield Business(id, name, address, city, state, postal, Location(lat, lon), categories.getOrElse(Nil),
       isOpen.getOrElse(true), None, stars, reviewCount.getOrElse(0), updatedAt)
+
+  private def exact(text: String): Json =
+    Json.obj("multi_match" -> Json.obj("query" -> text.asJson, "fields" -> TextFields.asJson))
+
+  /** Tolerates typos (1 edit for words of 3–5 letters, 2 from 6) in names and categories only:
+    * review text is long enough that fuzzy matches there are mostly noise. The first letter must
+    * be right, and a fuzzy match counts half, so correct spellings rank above near misses
+    * ("pizza" also fuzzy-matches "Piazza").
+    */
+  private def fuzzy(text: String): Json =
+    Json.obj(
+      "multi_match" -> Json.obj(
+        "query"         -> text.asJson,
+        "fields"        -> FuzzyFields.asJson,
+        "fuzziness"     -> "AUTO".asJson,
+        "prefix_length" -> 1.asJson,
+        "boost"         -> FuzzyBoost.asJson
+      )
+    )
 
   private def sort(q: SearchQuery): Json =
     val tieBreak = Json.obj("business_id" -> "asc".asJson)
